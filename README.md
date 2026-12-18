@@ -17,7 +17,7 @@ A ratio above 1.0 means arm span is longer than height (a "positive" ape index),
 
 1. Open https://nevinjosephtx.github.io/ape-index/ and allow camera access.
 2. Stand alone, face forward, extend both arms level and leave space below both feet.
-3. Hold green for one continuous second. Red restarts the timer. The camera freezes, then the dark loading overlay gives way to arm span and height in pixels and their ratio.
+3. The first green frame freezes immediately and shows your arm span, height in pixels and ape index.
 
 ## Run locally
 

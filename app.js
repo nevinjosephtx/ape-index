@@ -1,5 +1,5 @@
 import { FilesetResolver, ImageSegmenter, PoseLandmarker } from "./vendor/tasks-vision/vision_bundle.mjs";
-import { measure, GreenHold, soloPose, pixelResult, COLORS } from "./measure.js?v=range2";
+import { measure, soloPose, pixelResult, COLORS } from "./measure.js?v=instant4";
 
 const MODEL_PATH = "./models/selfie_multiclass_256x256.tflite";
 const WASM_PATH = "./vendor/tasks-vision/wasm";
@@ -21,8 +21,7 @@ const statusEl = $("status");
 const startBtn = $("start");
 const cameraSel = $("camera");
 const againBtn = $("again");
-const hold = new GreenHold();
-let loadingTimer, lastVideoTime;
+let lastVideoTime;
 
 let segmenter = null;
 let stream = null;
@@ -121,10 +120,7 @@ async function populateCameras() {
 }
 
 function resetMeasurement() {
-  clearTimeout(loadingTimer);
-  $("loading").hidden = true;
   $("closer").hidden = true;
-  hold.reset();
   final = null;
   shot.hidden = true;
   frozen = false;
@@ -220,26 +216,20 @@ function onResult(result) {
       m.message = "Center your whole body in view";
     }
   }
-  const progress = hold.update(m.ready, performance.now());
-  const colors = [m.ready ? GREEN : RED];
-  drawPeople(m, colors, colors);
-  setStatus(m.ready ? `Hold still · ${Math.floor(progress*100)}%` : m.message);
-  if (progress < 1) return;
-
+  if (!m.ready) {
+    drawPeople(m, [RED], [RED]);
+    setStatus(m.message);
+    return;
+  }
+  final = pixelResult(m);
   frozen = true;
   shot.hidden = false;
   video.pause();
-  $("loading").hidden = false;
-  setStatus("Frame captured");
-  loadingTimer = setTimeout(() => {
-    final = pixelResult(m);
-    drawPeople(m, colors, colors);
-    $("ape").textContent = final.ape.toFixed(2);
-    $("detail").textContent = `Fingertip to fingertip ${final.span} px · Head to feet ${final.height} px`;
-    $("loading").hidden = true;
-    againBtn.hidden = false;
-    setStatus("Measurement complete");
-  }, 800);
+  drawPeople(m, [GREEN], [GREEN]);
+  $("ape").textContent = final.ape.toFixed(2);
+  $("detail").textContent = `Fingertip to fingertip ${final.span} px · Head to feet ${final.height} px`;
+  againBtn.hidden = false;
+  setStatus("Measurement complete");
 }
 
 function frame(now) {
@@ -258,7 +248,6 @@ function frame(now) {
     segmenter.segmentForVideo(detectionInput(), performance.now(), onResult);
   } catch (err) {
     console.error(err);
-    hold.reset();
     ctx.clearRect(0,0,canvas.width,canvas.height);
     setStatus("Segmentation error: " + err.message);
   }
@@ -322,7 +311,7 @@ function drawPeople(res, boxColors, silhouetteColors) {
     let ty = Math.min(...ys) - 8;
     if (ty < 24) ty = Math.max(...ys) + 26; // no room above: put the label below
     const tx = Math.min(...xs);
-    const label = final ? final.ape.toFixed(2) : res.ready ? "Hold 1 s" : "Adjust";
+    const label = final ? final.ape.toFixed(2) : "Adjust";
     ctx.lineWidth = 4;
     ctx.strokeStyle = "#fff";
     ctx.strokeText(label, tx, ty);

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { measure, soloPose, GreenHold, pixelResult } from "../measure.js";
+import { measure, soloPose,  pixelResult } from "../measure.js";
 
 const W = 640;
 const H = 480;
@@ -65,18 +65,6 @@ test("only the selected torso contributes pixels", () => {
   assert.deepEqual(pixelResult(r),{span:286,height:259,ape:286/259});
 });
 
-test("green must last a continuous second", () => {
-  const hold = new GreenHold();
-  for (let t=0;t<1000;t+=100) assert.ok(hold.update(true,t)<1);
-  assert.equal(hold.update(true,999),.999);
-  assert.equal(hold.update(true,1000),1);
-  assert.equal(hold.update(false,1100),0);
-  assert.equal(hold.update(true,1200),0);
-  assert.equal(hold.update(true,2400),0);
-  hold.reset();
-  assert.equal(hold.update(true,2500),0);
-});
-
 test("missing person, cropped feet, tilted pose and clipped hand all block capture", () => {
   assert.equal(measure(scene(twoPeople()),W,H,null).ready,false);
   for (const opts of [{height:380,span:380},{deg:8},{cx:100}]) {
@@ -137,7 +125,7 @@ test("small full-body poses can qualify below the former area threshold", () => 
   assert.equal(r.ready,false);
 });
 
-test("camera loop pauses, loads and displays frozen pixel results", async () => {
+test("camera loop pauses on the first green frame and displays frozen pixel results", async () => {
   const {readFileSync} = await import("node:fs");
   const {runInNewContext} = await import("node:vm");
   const mask = scene(twoPeople());
@@ -146,7 +134,7 @@ test("camera loop pauses, loads and displays frozen pixel results", async () => 
   const element = () => ({style:{},getContext:()=>ctx,insertBefore(){},addEventListener(){}});
   const els = {};
   const document = {createElement:element,getElementById:id=>els[id]??=element()};
-  let paused = false, timer, tick, now = 0;
+  let paused = false, tick;
   Object.assign(document.getElementById("video"),{videoWidth:W, videoHeight:H,
     readyState:4,pause(){paused=true;}});
   const source = readFileSync(new URL("../app.js",import.meta.url),"utf8")
@@ -155,17 +143,12 @@ test("camera loop pauses, loads and displays frozen pixel results", async () => 
     running = true;
     poseModel = {detect:()=>({landmarks:[poseFixture]})};
     segmenter = {segmentForVideo:(_,t,cb)=>cb({categoryMask:maskFixture})};
-  `,{document,measure,soloPose,pixelResult,GreenHold,COLORS:{green:"#00ff00"},
+  `,{document,measure,soloPose,pixelResult,COLORS:{green:"#00ff00"},
     poseFixture:pose(480),maskFixture:{width:W,height:H,getAsUint8Array:()=>mask,close(){}},
-    requestAnimationFrame:fn=>tick=fn,setTimeout:fn=>timer=fn,performance:{now:()=>now}});
-  for (;now<=1000;now+=100) {
-    els.video.currentTime=now/1000;
-    tick(now);
-    assert.equal(paused,now===1000);
-  }
-  assert.equal(els.loading.hidden,false);
-  timer();
-  assert.equal(els.loading.hidden,true);
+    requestAnimationFrame:fn=>tick=fn,performance:{now:()=>0}});
+  els.video.currentTime=0;
+  tick(0);
+  assert.equal(paused,true);
   assert.match(els.detail.textContent,/286 px.*259 px/);
   assert.equal(els.ape.textContent,"1.10");
 
@@ -184,10 +167,10 @@ test("camera loop pauses, loads and displays frozen pixel results", async () => 
     detectionInput();
     onResult({categoryMask:maskFixture});
     $("status").textContent
-  `,{document,measure,soloPose,pixelResult,GreenHold,COLORS:{green:"#00ff00",red:"#ff0000"},
+  `,{document,measure,soloPose,pixelResult,COLORS:{green:"#00ff00",red:"#ff0000"},
     fixture,maskFixture:{getAsUint8Array:()=>local,close(){}},
     requestAnimationFrame:()=>{},performance:{now:()=>0}});
-  assert.match(result,/Hold still/);
+  assert.match(result,/Measurement complete/);
   assert.equal(els.closer.hidden,true);
   local.fill(0,195*side);
   runInNewContext(source + `
@@ -195,7 +178,7 @@ test("camera loop pauses, loads and displays frozen pixel results", async () => 
     poseModel={detect:input=>({landmarks:input===shot?[]:[fixture]})};
     detectionInput();
     onResult({categoryMask:maskFixture});
-  `,{document,measure,soloPose,pixelResult,GreenHold,COLORS:{red:"#ff0000"},
+  `,{document,measure,soloPose,pixelResult,COLORS:{red:"#ff0000"},
     fixture,maskFixture:{getAsUint8Array:()=>local,close(){}},
     requestAnimationFrame:()=>{},performance:{now:()=>0}});
   assert.equal(els.closer.hidden,false);

@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Ape Index</title>
-  <link rel="stylesheet" href="style.css?v=range3">
+  <link rel="stylesheet" href="style.css?v=instant4">
 </head>
 <body>
   <main>
     <h1>Ape Index</h1>
-    <p class="lead">Stand alone. Hold green for one second to capture. Face the camera, feet together, arms straight at shoulder height. Keep fingertips and feet in view.</p>
+    <p class="lead">Stand alone. The first green pose captures instantly. Face the camera, feet together, arms straight at shoulder height. Keep fingertips and feet in view.</p>
 
     <div class="controls">
       <select id="camera" aria-label="Camera" hidden></select>
@@ -20,7 +20,6 @@
       <video id="video" playsinline muted autoplay></video>
       <canvas id="overlay"></canvas>
       <div id="closer" hidden aria-hidden="true">MOVE CLOSER</div>
-      <div id="loading" hidden role="status">Loading…</div>
     </div>
 
     <p id="status" role="status"></p>
@@ -36,6 +35,6 @@
     <button id="again" type="button" hidden>Measure again</button>
   </main>
 
-  <script type="module" src="app.js?v=range3"></script>
+  <script type="module" src="app.js?v=instant4"></script>
 </body>
 </html>

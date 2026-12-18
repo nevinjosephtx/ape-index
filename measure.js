@@ -8,18 +8,6 @@ const TILT_SEARCH_POINTS = 20000; // cap on pixels used while searching the tilt
 const EDGE_PX = 2;
 const APE_MIN = 0.85;
 const APE_MAX = 1.2;
-export class GreenHold {
-  reset() { this.start = null; this.last = null; }
-
-  update(ready, now) {
-    if (!ready || now - this.last > 600) this.reset();
-    if (!ready) return 0;
-    this.start ??= now;
-    this.last = now;
-    return Math.min(1, (now - this.start) / 1000);
-  }
-}
-
 export function soloPose(poses) {
   const p = poses[0];
   if (!p || ![0,11,12,23,24].every(i => p[i]?.visibility > .40 &&
@@ -66,7 +54,7 @@ export function measure(mask, w, h, pose) {
     person.issues.unshift("Face the camera in brighter light");
   else if (!checkFeet(pose,blob,w,h)) person.issues.unshift("Show both feet with space below them");
   return {people:[person], labels, ready: !person.issues.length,
-    message: person.issues[0] || "Hold still"};
+    message: person.issues[0] || "Ready"};
 }
 
 // Flood only the silhouette containing the detected shoulders.
