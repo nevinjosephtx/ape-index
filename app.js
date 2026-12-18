@@ -1,5 +1,5 @@
 import { FilesetResolver, ImageSegmenter, PoseLandmarker } from "./vendor/tasks-vision/vision_bundle.mjs";
-import { measure, Session, capture, COLORS } from "./measure.js";
+import { measure, GreenHold, soloPose, pixelResult, COLORS } from "./measure.js?v=solo1";
 
 const MODEL_PATH = "./models/selfie_multiclass_256x256.tflite";
 const WASM_PATH = "./vendor/tasks-vision/wasm";
@@ -21,19 +21,15 @@ const statusEl = $("status");
 const startBtn = $("start");
 const cameraSel = $("camera");
 const againBtn = $("again");
-const cols = {
-  left: { col: $("col-left"), label: $("col-left").querySelector(".label"), ape: $("ape-left"), detail: $("detail-left") },
-  right: { col: $("col-right"), label: $("col-right").querySelector(".label"), ape: $("ape-right"), detail: $("detail-right") },
-};
+const hold = new GreenHold();
+let loadingTimer, lastVideoTime;
 
 let segmenter = null;
 let stream = null;
 let currentDeviceId = null;
 let running = false; // camera is open and the loop may segment
 let frozen = false;
-let lastGood = null;
-const session = new Session();
-let poseModel, poses, final;
+let poseModel, pose, final;
 const shot = document.createElement("canvas");
 shot.style.transform = "scaleX(-1)";
 shot.hidden = true;
@@ -52,7 +48,7 @@ async function loadSegmenter() {
   const fileset = await FilesetResolver.forVisionTasks(WASM_PATH);
   poseModel = await PoseLandmarker.createFromOptions(fileset, {
     baseOptions: {modelAssetPath: "./models/pose_landmarker_lite.task"},
-    runningMode: "IMAGE", numPoses: 2, minPoseDetectionConfidence: .65
+    runningMode: "IMAGE", numPoses: 1, minPoseDetectionConfidence: .65
   });
   const options = (delegate) => ({
     baseOptions: { modelAssetPath: MODEL_PATH, delegate },
@@ -98,21 +94,15 @@ async function populateCameras() {
 }
 
 function resetMeasurement() {
-  session.reset();
+  clearTimeout(loadingTimer);
+  $("loading").hidden = true;
+  hold.reset();
+  final = null;
   shot.hidden = true;
   frozen = false;
-  lastGood = null;
   againBtn.hidden = true;
-
-
-  for (const side of Object.keys(cols)) {
-    cols[side].col.style.color = "";
-    cols[side].ape.style.color = "";
-    cols[side].ape.textContent = "\u2014";
-    cols[side].detail.textContent = "";
-  }
-  cols.left.label.textContent = "Left";
-  cols.right.col.hidden = false;
+  $("ape").textContent = "—";
+  $("detail").textContent = "";
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 }
 
@@ -175,7 +165,7 @@ function mirrorRows(src, w, h) {
 
 function onResult(result) {
   const cm = result.categoryMask;
-  if (!cm) return;
+  if (!cm) throw new Error("Missing camera mask");
   const w = cm.width;
   const h = cm.height;
   const raw = new Uint8Array(cm.getAsUint8Array()); // copy before closing
@@ -186,21 +176,35 @@ function onResult(result) {
     canvas.height = h;
   }
 
-  const m = measure(mirrorRows(raw, w, h), w, h, poses, session.count);
-  if (m.ready) lastGood = m;
+  const m = measure(mirrorRows(raw,w,h),w,h,pose);
+  const progress = hold.update(m.ready, performance.now());
+  const colors = [m.ready ? GREEN : RED];
+  drawPeople(m, colors, colors);
+  setStatus(m.ready ? `Hold still · ${Math.floor(progress*100)}%` : m.message);
+  if (progress < 1) return;
 
-  const st = capture(m);
-  if (st.final) {
-    finish(st);
-  } else {
-    render(st, m);
-  }
+  frozen = true;
+  shot.hidden = false;
+  video.pause();
+  $("loading").hidden = false;
+  setStatus("Frame captured");
+  loadingTimer = setTimeout(() => {
+    final = pixelResult(m);
+    drawPeople(m, colors, colors);
+    $("ape").textContent = final.ape.toFixed(2);
+    $("detail").textContent = `Fingertip to fingertip ${final.span} px · Head to feet ${final.height} px`;
+    $("loading").hidden = true;
+    againBtn.hidden = false;
+    setStatus("Measurement complete");
+  }, 800);
 }
 
 function frame(now) {
   requestAnimationFrame(frame);
   if (!running || frozen || !segmenter || video.readyState < 2) return;
   if (now - lastSegAt < SEG_INTERVAL_MS) return;
+  if (video.currentTime === lastVideoTime) return;
+  lastVideoTime = video.currentTime;
   lastSegAt = now;
   try {
     if (shot.width !== video.videoWidth || shot.height !== video.videoHeight) {
@@ -208,10 +212,12 @@ function frame(now) {
       shot.height = video.videoHeight;
     }
     cameraContext.drawImage(video, 0, 0);
-    poses = session.select(poseModel.detect(shot).landmarks);
+    pose = soloPose(poseModel.detect(shot).landmarks);
     segmenter.segmentForVideo(shot, performance.now(), onResult);
   } catch (err) {
     console.error(err);
+    hold.reset();
+    ctx.clearRect(0,0,canvas.width,canvas.height);
     setStatus("Segmentation error: " + err.message);
   }
 }
@@ -274,58 +280,11 @@ function drawPeople(res, boxColors, silhouetteColors) {
     let ty = Math.min(...ys) - 8;
     if (ty < 24) ty = Math.max(...ys) + 26; // no room above: put the label below
     const tx = Math.min(...xs);
-    const label = frozen ? final[i ? "right" : "left"].ape.toFixed(2)
-      : p.issues.length || res.issues.length ? "Adjust" : "Ready";
+    const label = final ? final.ape.toFixed(2) : res.ready ? "Hold 1 s" : "Adjust";
     ctx.lineWidth = 4;
     ctx.strokeStyle = "#fff";
     ctx.strokeText(label, tx, ty);
     ctx.fillStyle = c;
     ctx.fillText(label, tx, ty);
   });
-}
-
-function render(st, m) {
-  againBtn.hidden = !session.count;
-  againBtn.textContent = "Reset participants";
-  setStatus(st.message);
-  cols.right.col.hidden = session.count === 1;
-  cols.left.label.textContent = cols.right.col.hidden ? "You" : "Left";
-  const live = m.people.map(p => p.issues.length || m.issues.length ? RED : GREEN);
-  drawPeople(m, live, live);
-}
-
-function finish(st) {
-  againBtn.textContent = "Measure again";
-  frozen = true;
-  shot.hidden = false;
-  final = st.final;
-  cols.right.col.hidden = st.final.winner === "solo";
-  cols.left.label.textContent = cols.right.col.hidden ? "You" : "Left";
-
-  setStatus(st.message);
-
-  const f = st.final;
-  const solo = f.winner === "solo";
-  // Index 0 = left person, index 1 = right person (measure() sorts left to right).
-  const colors = lastGood.people.map(() => GREEN);
-  drawPeople(lastGood, colors, colors);
-
-  const shown = solo ? ["left"] : ["left", "right"];
-  shown.forEach((side, i) => {
-    const d = f[side];
-    cols[side].col.style.color = colors[i];
-    cols[side].ape.textContent = d.ape.toFixed(2);
-    cols[side].detail.textContent =
-      `span ${Math.round(d.span)} px \u00b7 height ${Math.round(d.height)} px`;
-  });
-
-  if (solo) {
-    cols.left.label.textContent = "You";
-    cols.left.col.style.color = "";
-    cols.left.ape.style.color = "#111";
-    cols.right.col.hidden = true;
-  }
-
-  againBtn.hidden = false;
-  video.pause();
 }

@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Ape Index</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=solo1">
 </head>
 <body>
   <main>
     <h1>Ape Index</h1>
-    <p class="lead">Start alone or together. The first valid pose freezes instantly. Face the camera, feet together, arms straight at shoulder height. Keep fingertips and feet in view.</p>
+    <p class="lead">Stand alone. Hold green for one second to capture. Face the camera, feet together, arms straight at shoulder height. Keep fingertips and feet in view.</p>
 
     <div class="controls">
       <select id="camera" aria-label="Camera" hidden></select>
@@ -19,26 +19,22 @@
     <div id="stage">
       <video id="video" playsinline muted autoplay></video>
       <canvas id="overlay"></canvas>
+      <div id="loading" hidden role="status">Loading…</div>
     </div>
 
     <p id="status" role="status"></p>
 
     <section class="results" aria-live="polite">
-      <div class="col" id="col-left">
-        <div class="label">Left</div>
-        <div class="ape" id="ape-left">&mdash;</div>
-        <div class="detail" id="detail-left"></div>
-      </div>
-      <div class="col" id="col-right">
-        <div class="label">Right</div>
-        <div class="ape" id="ape-right">&mdash;</div>
-        <div class="detail" id="detail-right"></div>
+      <div class="col">
+        <div class="label">Your ape index</div>
+        <div class="ape" id="ape">&mdash;</div>
+        <div class="detail" id="detail"></div>
       </div>
     </section>
 
     <button id="again" type="button" hidden>Measure again</button>
   </main>
 
-  <script type="module" src="app.js"></script>
+  <script type="module" src="app.js?v=solo1"></script>
 </body>
 </html>

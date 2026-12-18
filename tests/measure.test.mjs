@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { measure, Session, capture } from "../measure.js";
+import { measure, soloPose, GreenHold, pixelResult } from "../measure.js";
 
 const W = 640;
 const H = 480;
@@ -55,123 +55,36 @@ function twoPeople(leftSpan = 286, rightSpan = 247) {
   ];
 }
 
-test("two level T-poses: ape, sorting and ready", () => {
-  const r = measure(scene(twoPeople()), W, H);
-  assert.equal(r.people.length, 2);
-  assert.equal(r.ready, true);
-  assert.deepEqual(r.issues, []);
-  // Left person is the one on the left of the image.
-  assert.ok(r.people[0].extremes.left[0] < r.people[1].extremes.left[0]);
-  assert.ok(Math.abs(r.people[0].ape - 1.1) < 0.02, `left ape ${r.people[0].ape}`);
-  assert.ok(Math.abs(r.people[1].ape - 0.95) < 0.02, `right ape ${r.people[1].ape}`);
-  assert.ok(Math.abs(r.people[0].span - 286) <= 1);
-  assert.ok(Math.abs(r.people[0].height - 259) <= 1);
-  assert.ok(Math.abs(r.tiltDeg) < 0.5);
-  assert.equal(r.people[0].box.length, 4);
+const read = (mask, x=320) => measure(mask,W,H,soloPose([pose(x)]));
+
+test("only the selected torso contributes pixels", () => {
+  const r = read(scene(twoPeople()),160);
+  assert.equal(r.people.length,1);
+  assert.equal(r.labels[200*W+480],0);
+  assert.equal(r.ready,true,r.message);
+  assert.deepEqual(pixelResult(r),{span:286,height:259,ape:286/259});
 });
 
-test("tilted person: tilt recovered and ape unchanged", () => {
-  const level = measure(scene(twoPeople()), W, H);
-  const tilted = [
-    tPose({ cx: 160, top: 100, height: 260, span: 286, deg: 8 }),
-    tPose({ cx: 480, top: 100, height: 260, span: 247 }),
-  ];
-  const r = measure(scene(tilted), W, H);
-  assert.equal(r.people.length, 2);
-  assert.ok(Math.abs(r.people[0].tiltDeg - 8) < 1.5, `tilt ${r.people[0].tiltDeg}`);
-  assert.equal(r.ready, false);
-  assert.ok(Math.abs(r.people[0].ape - level.people[0].ape) < 0.03, `ape ${r.people[0].ape}`);
+test("green must last a continuous second", () => {
+  const hold = new GreenHold();
+  for (let t=0;t<1000;t+=100) assert.ok(hold.update(true,t)<1);
+  assert.equal(hold.update(true,999),.999);
+  assert.equal(hold.update(true,1000),1);
+  assert.equal(hold.update(false,1100),0);
+  assert.equal(hold.update(true,1200),0);
+  assert.equal(hold.update(true,2400),0);
+  hold.reset();
+  assert.equal(hold.update(true,2500),0);
 });
 
-test("feet touching bottom edge: Feet are out of frame, not ready", () => {
-  const people = [
-    tPose({ cx: 160, top: 100, height: 260, span: 286 }),
-    tPose({ cx: 480, top: 220, height: 260, span: 247 }), // bottom at y=479
-  ];
-  const r = measure(scene(people), W, H);
-  assert.equal(r.ready, false);
-  assert.ok(r.people[1].issues.includes("Feet are out of frame"), JSON.stringify(r.people[1].issues));
-});
-
-test("hand touching left edge: Left hand is out of frame, not ready", () => {
-  const people = [
-    tPose({ cx: 100, top: 100, height: 260, span: 286 }), // left arm clipped at x=0
-    tPose({ cx: 480, top: 100, height: 260, span: 247 }),
-  ];
-  const r = measure(scene(people), W, H);
-  assert.equal(r.ready, false);
-  assert.ok(r.people[0].issues.includes("Left hand is out of frame"), JSON.stringify(r.people[0].issues));
-});
-
-test("one person level T-pose: ready, labels mark only that person", () => {
-  const mask = scene([tPose({ cx: 320, top: 100, height: 260, span: 286 })]);
-  const r = measure(mask, W, H);
-  assert.equal(r.people.length, 1);
-  assert.deepEqual(r.issues, []);
-  assert.equal(r.ready, true);
-  const area = mask.reduce((n, v) => n + (v ? 1 : 0), 0);
-  let count = 0;
-  for (const v of r.labels) {
-    assert.ok(v === 0 || v === 1, `unexpected label ${v}`);
-    if (v === 1) count++;
+test("missing person, cropped feet, tilted pose and clipped hand all block capture", () => {
+  assert.equal(measure(scene(twoPeople()),W,H,null).ready,false);
+  for (const opts of [{height:380,span:380},{deg:8},{cx:100}]) {
+    const mask = scene([tPose({cx:320,top:100,height:260,span:286,...opts})]);
+    const r = read(mask,opts.cx ?? 320);
+    assert.equal(r.ready,false);
+    assert.throws(()=>pixelResult(r));
   }
-  assert.equal(count, area);
-});
-
-test("arms touching: person issue Step apart, not ready", () => {
-  const r = measure(scene([tPose({ cx: 320, top: 100, height: 260, span: 620 })]), W, H);
-  assert.deepEqual(r.issues, []);
-  assert.equal(r.people[0].issues[0], "Step apart, you are touching");
-  assert.equal(r.ready, false);
-  assert.equal(capture(r).message, "Person: Step apart, you are touching");
-});
-
-test("two people: labels are 1 on the left person and 2 on the right", () => {
-  const mask = scene(twoPeople());
-  const r = measure(mask, W, H);
-  for (let i = 0; i < mask.length; i++) {
-    const x = i % W;
-    if (!mask[i]) assert.equal(r.labels[i], 0, `pixel ${i} should be 0`);
-    else assert.equal(r.labels[i], x < 320 ? 1 : 2, `pixel ${i} label`);
-  }
-});
-
-test("empty mask: No one in frame", () => {
-  const r = measure(new Uint8Array(W * H), W, H);
-  assert.equal(r.people.length, 0);
-  assert.deepEqual(r.issues, ["No one in frame"]);
-  assert.equal(r.tiltDeg, 0);
-  assert.equal(r.ready, false);
-});
-
-test("tiny noise blobs are ignored", () => {
-  const mask = scene(twoPeople());
-  // Specks of 9 px and 16 px scattered around the frame.
-  for (const [x0, y0, size] of [[10, 300, 3], [600, 20, 3], [320, 450, 4], [60, 60, 4]]) {
-    for (let y = y0; y < y0 + size; y++) for (let x = x0; x < x0 + size; x++) mask[y * W + x] = 1;
-  }
-  const r = measure(mask, W, H);
-  assert.equal(r.people.length, 2);
-  assert.equal(r.ready, true);
-  assert.deepEqual(r.issues, []);
-});
-
-test("a third large blob: Only two people in frame", () => {
-  const mask = scene(twoPeople());
-  paint(mask, [[230, 300, 359, 429]]); // 130x130 square: more than half of a person, less than one
-  const r = measure(mask, W, H);
-  assert.ok(r.issues.includes("Only two people in frame"), JSON.stringify(r.issues));
-  assert.equal(r.ready, false);
-});
-
-test("performance: 640x480 with two people under 40 ms", () => {
-  const mask = scene(twoPeople());
-  measure(mask, W, H); // warm up
-  const runs = 5;
-  const start = performance.now();
-  for (let i = 0; i < runs; i++) measure(mask, W, H);
-  const perRun = (performance.now() - start) / runs;
-  assert.ok(perRun < 40, `measure took ${perRun.toFixed(1)} ms`);
 });
 
 test("Reject unequal reach, bent arms and unequal arm thickness", () => {
@@ -182,7 +95,7 @@ test("Reject unequal reach, bent arms and unequal arm thickness", () => {
   ]) {
     const mask = new Uint8Array(W * H);
     paint(mask, [[290, 100, 350, 359], ...arms]);
-    assert.equal(measure(mask, W, H).ready, false);
+    assert.equal(read(mask).ready, false);
   }
 });
 
@@ -193,24 +106,44 @@ function pose(x) {
   }));
 }
 
-test("Solo locks before green and ignores a later second silhouette", () => {
-  const session = new Session();
-  session.select([pose(160)]);
+test("foot visibility is required even when the silhouette looks valid", () => {
+  const p = pose(160);
   const mask = scene(twoPeople());
-  const read = () => measure(mask,W,H,session.select([pose(480),pose(160)]),session.count);
-  assert.equal(capture(read()).final.winner,"solo");
-  assert.equal(read().labels[200*W+480],0);
-  session.reset();
-  assert.equal(capture(read()).final.winner,"left");
+  p[31].visibility = .1;
+  const r = measure(mask,W,H,soloPose([p]));
+  assert.equal(r.ready,false);
+  assert.match(r.message,/feet/);
 });
 
-test("No human or hidden foot blocks instant capture", () => {
+test("camera loop pauses, loads and displays frozen pixel results", async () => {
+  const {readFileSync} = await import("node:fs");
+  const {runInNewContext} = await import("node:vm");
   const mask = scene(twoPeople());
-  const session = new Session();
-  assert.equal(measure(mask,W,H,[]).people.length,0);
-  const p = pose(160);
-  p[31].visibility = .1;
-  assert.equal(capture(measure(mask,W,H,session.select([p]),1)).final,undefined);
-  p[31].visibility = .99;
-  assert.equal(capture(measure(mask,W,H,session.select([p]),1)).final.winner,"solo");
+  const ctx = new Proxy({}, {get: (_,k) => k === "createImageData"
+    ? () => ({width:W,height:H,data:new Uint8ClampedArray(W*H*4)}) : () => {}});
+  const element = () => ({style:{},getContext:()=>ctx,insertBefore(){},addEventListener(){}});
+  const els = {};
+  const document = {createElement:element,getElementById:id=>els[id]??=element()};
+  let paused = false, timer, tick, now = 0;
+  Object.assign(document.getElementById("video"),{videoWidth:W, videoHeight:H,
+    readyState:4,pause(){paused=true;}});
+  const source = readFileSync(new URL("../app.js",import.meta.url),"utf8")
+    .replace(/^import .*$/gm,"").replace(/loadSegmenter\(\)\.catch[\s\S]*?\n}\);/,"");
+  runInNewContext(source + `
+    running = true;
+    poseModel = {detect:()=>({landmarks:[poseFixture]})};
+    segmenter = {segmentForVideo:(_,t,cb)=>cb({categoryMask:maskFixture})};
+  `,{document,measure,soloPose,pixelResult,GreenHold,COLORS:{green:"#00ff00"},
+    poseFixture:pose(480),maskFixture:{width:W,height:H,getAsUint8Array:()=>mask,close(){}},
+    requestAnimationFrame:fn=>tick=fn,setTimeout:fn=>timer=fn,performance:{now:()=>now}});
+  for (;now<=1000;now+=100) {
+    els.video.currentTime=now/1000;
+    tick(now);
+    assert.equal(paused,now===1000);
+  }
+  assert.equal(els.loading.hidden,false);
+  timer();
+  assert.equal(els.loading.hidden,true);
+  assert.match(els.detail.textContent,/286 px.*259 px/);
+  assert.equal(els.ape.textContent,"1.10");
 });

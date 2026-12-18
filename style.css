@@ -107,7 +107,7 @@ button:disabled {
 
 .results {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr;
   gap: 24px;
   margin: 16px 0 24px;
 }
@@ -130,4 +130,14 @@ button:disabled {
 .col .detail {
   font-size: 14px;
   font-variant-numeric: tabular-nums;
+}
+#loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 70%);
+  color: white;
+  font-size: clamp(2rem, 10vw, 6rem);
+  font-weight: 800;
 }

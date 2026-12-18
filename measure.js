@@ -4,30 +4,29 @@
 export const COLORS = { blue: "#1f4fd1", green: "#1a9b4b", red: "#d43a3a", mauve: "#b784a7" };
 
 const MIN_BLOB_FRACTION = 0.015; // blobs smaller than this share of the frame are noise
-const THIRD_BLOB_FRACTION = 0.5; // a 3rd blob this big (vs the 2nd) means too many people
 const MAX_TILT_DEG = 20;
 const TILT_SEARCH_POINTS = 20000; // cap on pixels used while searching the tilt angle
 const EDGE_PX = 2;
 const APE_MIN = 0.85;
 const APE_MAX = 1.2;
-const TOUCHING_APE = 1.6; // a single blob this wide means the two people are touching
+export class GreenHold {
+  reset() { this.start = null; this.last = null; }
 
-// Pose coordinates are mirrored to match the displayed silhouette.
-export class Session {
-  reset() { this.count = 0; this.x = null; }
-
-  select(poses) {
-    const people = poses.filter(p => [0,11,12,23,24].every(i =>
-      p[i]?.visibility > .65 && p[i].x > 0 && p[i].x < 1) &&
-      (p[23].y + p[24].y - p[11].y - p[12].y) > .12)
-      .map(p => p.map(k => ({...k, x: 1 - k.x})));
-    const center = p => (p[11].x + p[12].x) / 2;
-    if (!this.count && people.length) this.count = people.length;
-    if (this.count !== 1 || !people.length) return people;
-    if (this.x != null) people.sort((a,b) => Math.abs(center(a)-this.x) - Math.abs(center(b)-this.x));
-    this.x = center(people[0]);
-    return [people[0]];
+  update(ready, now) {
+    if (!ready || now - this.last > 600) this.reset();
+    if (!ready) return 0;
+    this.start ??= now;
+    this.last = now;
+    return Math.min(1, (now - this.start) / 1000);
   }
+}
+
+export function soloPose(poses) {
+  const p = poses[0];
+  if (!p || ![0,11,12,23,24].every(i => p[i]?.visibility > .65 &&
+      p[i].x > 0 && p[i].x < 1 && p[i].y > 0 && p[i].y < 1) ||
+      p[23].y + p[24].y - p[11].y - p[12].y <= .12) return null;
+  return p.map(k => ({...k, x: 1 - k.x}));
 }
 
 function checkFeet(p, blob, w, h) {
@@ -45,108 +44,60 @@ function checkFeet(p, blob, w, h) {
   return true;
 }
 
-export function measure(mask, w, h, poses = null, expected = 0) {
-  const minArea = MIN_BLOB_FRACTION * w * h;
-  const blobs = findBlobs(mask, w, h)
-    .filter((b) => b.area >= minArea)
-    .sort((a, b) => b.area - a.area);
-
-  const matches = new Map();
-  if (poses) {
-    // Require torso landmarks inside the same component. Never assign a blob twice.
-    for (const pose of poses) {
-      const torso = [11, 23].map(i => Math.floor((pose[i].x+pose[i+1].x)*w/2)
-        + w*Math.floor((pose[i].y+pose[i+1].y)*h/2));
-      const blob = blobs.find(b => torso.every(pixel => b.pixels.includes(pixel)));
-      if (blob) matches.set(blob, pose);
-    }
-    for (let i = blobs.length-1; i >= 0; i--) if (!matches.has(blobs[i])) blobs.splice(i,1);
-  }
-  const top2 = blobs.slice(0, 2).sort((a, b) => a.cx - b.cx);
-  const people = top2.map((blob) => measurePerson(blob, w, h));
-
-  // labels: 0 = background or ignored blob, 1 = people[0], 2 = people[1].
-  const labels = new Uint8Array(w * h);
-  top2.forEach((blob, i) => {
-    for (const p of blob.pixels) labels[p] = i + 1;
-  });
-
-  const issues = [];
-  if (poses) {
-    if (expected && people.length !== expected) issues.push("Keep everyone fully visible and separated");
-    top2.forEach((blob,i) => {
-      if (!checkFeet(matches.get(blob), blob, w, h))
-        people[i].issues.unshift("Show both feet with space below them");
-    });
-  }
-  if (blobs.length === 0) {
-    issues.push("No one in frame");
-  } else if (blobs.length === 1 && people[0].ape > TOUCHING_APE) {
-    people[0].issues.unshift("Step apart, you are touching");
-  }
-  if (blobs.length >= 3 && blobs[2].area > THIRD_BLOB_FRACTION * blobs[1].area) {
-    issues.push("Only two people in frame");
-  }
-
-  const tiltDeg = people.length ? people.reduce((sum, p) => sum + p.tiltDeg, 0) / people.length : 0;
-  const ready =
-    (people.length === 1 || people.length === 2) &&
-    issues.length === 0 &&
-    people.every((p) => p.issues.length === 0);
-
-  return { people, tiltDeg, issues, ready, labels };
+export function measure(mask, w, h, pose) {
+  const labels = new Uint8Array(w*h);
+  const empty = message => ({people: [], labels, ready: false, message});
+  if (!pose) return empty("Stand facing the camera");
+  const midpoint = i => Math.floor((pose[i].x + pose[i+1].x)*w/2)
+    + w*Math.floor((pose[i].y + pose[i+1].y)*h/2);
+  const seed = midpoint(11);
+  if (!mask[seed]) return empty("Keep your shoulders visible");
+  const blob = torsoBlob(mask,w,h,seed,labels);
+  if (!labels[midpoint(23)] || blob.area < MIN_BLOB_FRACTION*w*h)
+    return empty("Keep your whole body in view");
+  const person = measurePerson(blob,w,h);
+  if (!checkFeet(pose,blob,w,h)) person.issues.unshift("Show both feet with space below them");
+  return {people:[person], labels, ready: !person.issues.length,
+    message: person.issues[0] || "Hold still"};
 }
 
-// 8-connected components via iterative flood fill.
-function findBlobs(mask, w, h) {
-  const n = w * h;
-  const seen = new Uint8Array(n);
+// Flood only the silhouette containing the detected shoulders.
+function torsoBlob(mask,w,h,start,seen) {
+  const n = w*h;
   const stack = new Int32Array(n);
-  const blobs = [];
+  const pixels = [];
+  let sumX = 0;
+  let sumY = 0;
+  let minX = w, maxX = -1, minY = h, maxY = -1;
+  let top = 0;
+  stack[top++] = start;
+  seen[start] = 1;
 
-  for (let start = 0; start < n; start++) {
-    if (!mask[start] || seen[start]) continue;
+  while (top > 0) {
+    const p = stack[--top];
+    const y = (p / w) | 0;
+    const x = p - y * w;
+    pixels.push(p);
+    sumX += x;
+    sumY += y;
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
 
-    const pixels = [];
-    let sumX = 0;
-    let sumY = 0;
-    let minX = w, maxX = -1, minY = h, maxY = -1;
-    let top = 0;
-    stack[top++] = start;
-    seen[start] = 1;
-
-    while (top > 0) {
-      const p = stack[--top];
-      const y = (p / w) | 0;
-      const x = p - y * w;
-      pixels.push(p);
-      sumX += x;
-      sumY += y;
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
-
-      for (let ny = Math.max(0, y - 1); ny <= Math.min(h - 1, y + 1); ny++) {
-        for (let nx = Math.max(0, x - 1); nx <= Math.min(w - 1, x + 1); nx++) {
-          const q = ny * w + nx;
-          if (mask[q] && !seen[q]) {
-            seen[q] = 1;
-            stack[top++] = q;
-          }
+    for (let ny = Math.max(0, y - 1); ny <= Math.min(h - 1, y + 1); ny++) {
+      for (let nx = Math.max(0, x - 1); nx <= Math.min(w - 1, x + 1); nx++) {
+        const q = ny * w + nx;
+        if (mask[q] && !seen[q]) {
+          seen[q] = 1;
+          stack[top++] = q;
         }
       }
     }
-
-    blobs.push({
-      pixels,
-      area: pixels.length,
-      cx: sumX / pixels.length,
-      cy: sumY / pixels.length,
-      minX, maxX, minY, maxY,
-    });
   }
-  return blobs;
+
+  return {pixels, area:pixels.length, cx:sumX/pixels.length, cy:sumY/pixels.length,
+    minX,maxX,minY,maxY};
 }
 
 function rotation(deg) {
@@ -306,26 +257,12 @@ function measurePerson(blob, w, h) {
   };
 }
 
-const round2 = (x) => Math.round(x * 100) / 100;
-
-function waitingMessage(result) {
-  if (result.issues.length) return result.issues[0];
-  const solo = result.people.length === 1;
-  for (let i = 0; i < result.people.length; i++) {
-    const p = result.people[i];
-    if (p.issues.length) {
-      const prefix = solo ? "Person: " : i === 0 ? "Left person: " : "Right person: ";
-      return prefix + p.issues[0];
-    }
-  }
-  return "Get in position";
-}
-
-// Capture exactly the frame that passed validation.
-export function capture(result) {
-  if (!result.ready) return {message: waitingMessage(result)};
-  const [left,right] = result.people;
-  const winner = !right ? "solo" : round2(left.ape) === round2(right.ape)
-    ? "tie" : left.ape > right.ape ? "left" : "right";
-  return {message: "Captured", final: {left, right: right ?? null, winner}};
+// Recompute the distances between the selected endpoints on the frozen frame.
+export function pixelResult(frame) {
+  if (!frame.ready) throw new Error("Invalid pose");
+  const {left,right,top,bottom} = frame.people[0].extremes;
+  const {c,s} = rotation(frame.people[0].tiltDeg);
+  const span = Math.round((right[0]-left[0])*c + (right[1]-left[1])*s);
+  const height = Math.round((bottom[1]-top[1])*c - (bottom[0]-top[0])*s);
+  return {span,height,ape:span/height};
 }
