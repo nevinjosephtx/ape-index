@@ -176,6 +176,49 @@ function extremesAt(pixels, w, cx, cy, deg) {
   return { left, right, top, bottom };
 }
 
+// Check the original camera coordinates before tilt correction can hide a slope.
+function poseIssue(blob, w) {
+  const height = blob.maxY - blob.minY;
+  if (height < 120) return "Move closer with your whole body in view";
+  let sum = 0, count = 0;
+  for (const pixel of blob.pixels) {
+    const y = Math.floor(pixel / w) - blob.minY;
+    if (y >= height * .36 && y <= height * .53) {
+      sum += pixel % w;
+      count++;
+    }
+  }
+  if (!count) return "Stand upright";
+  const center = sum / count;
+  const left = center - blob.minX, right = blob.maxX - center;
+  if (Math.min(left, right) < .91 * Math.max(left, right))
+    return "Face the camera squarely and reach equally";
+
+  // Sample each arm from just outside the shoulder to the hand.
+  const arms = [left, right].map((reach, side) => {
+    const bins = Array.from({ length: 7 }, () => ({ y: 0, n: 0 }));
+    for (const pixel of blob.pixels) {
+      const distance = (pixel % w - center) * (side ? 1 : -1);
+      const bin = bins[Math.floor((distance / reach - .30) / .095)];
+      if (!bin) continue;
+      bin.y += Math.floor(pixel / w) - blob.minY;
+      bin.n++;
+    }
+    return bins;
+  });
+  const bins = arms.flat();
+  if (bins.some(b => !b.n)) return "Keep both arms fully visible";
+  const levels = bins.map(b => b.y / b.n);
+  if (Math.min(...levels) < .12 * height || Math.max(...levels) > .32 * height)
+    return "Bring arms to shoulder height";
+  if (Math.max(...levels) - Math.min(...levels) > height * .029)
+    return "Straighten elbows and level both arms";
+  const sizes = arms.map(arm => arm.slice(1, 6).reduce((n, b) => n + b.n, 0));
+  if (Math.min(...sizes) < .74 * Math.max(...sizes))
+    return "Turn both shoulders toward the camera";
+  return null;
+}
+
 function measurePerson(blob, w, h) {
   const { cx, cy } = blob;
   const tiltDeg = findTilt(blob, w, h);
@@ -200,6 +243,8 @@ function measurePerson(blob, w, h) {
   if (blob.maxY >= h - 1 - EDGE_PX) issues.push("Feet are out of frame");
   if (blob.minX <= EDGE_PX) issues.push("Left hand is out of frame");
   if (blob.maxX >= w - 1 - EDGE_PX) issues.push("Right hand is out of frame");
+  const correction = poseIssue(blob, w);
+  if (correction) issues.push(correction);
   if (ape < APE_MIN || ape > APE_MAX) issues.push("Stretch arms straight out");
 
   const pt = (e) => [e.x, e.y];
@@ -256,13 +301,14 @@ export class Tracker {
 
   update(result, nowMs) {
     if (this.phase === "done") return this.state();
-    this.lastMs = nowMs;
+    if (this.phase === "measuring" && nowMs - this.lastMs > GLITCH_MS) this.reset();
 
     // A not-ready streak that lasted too long means the people left: start over.
     if (this.phase === "measuring" && this.badSince !== null && nowMs - this.badSince > GLITCH_MS) {
       this.reset();
     }
 
+    this.lastMs = nowMs;
     // A change in the number of people counts as "not ready" while measuring.
     const countChanged = this.phase === "measuring" && result.people.length !== this.count;
     const usable =
@@ -274,16 +320,17 @@ export class Tracker {
         this.samples = [];
         this.count = result.people.length;
       }
+      if (this.badSince !== null) this.startMs += nowMs - this.badSince;
       this.badSince = null;
       const [a, b] = result.people;
       this.samples.push({ left: pick(a), right: b ? pick(b) : null });
       this.message = "Hold still, measuring";
     } else {
       if (this.phase === "measuring" && this.badSince === null) this.badSince = nowMs;
-      this.message = waitingMessage(result);
+      this.message = result.ready ? "Hold still to restart" : waitingMessage(result);
     }
 
-    this.settle(nowMs);
+    if (usable) this.settle(nowMs);
     return this.state();
   }
 
@@ -332,7 +379,7 @@ export class Tracker {
     let progress = 0;
     if (this.phase === "done") progress = 1;
     else if (this.phase === "measuring") progress = Math.min(1, (this.lastMs - this.startMs) / this.holdMs);
-    return { phase: this.phase, progress, message: this.message, final: this.final };
+    return { phase: this.phase, progress, capturing: this.phase === "measuring" && this.badSince === null, message: this.message, final: this.final };
   }
 }
 

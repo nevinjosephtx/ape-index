@@ -72,6 +72,20 @@ button:disabled {
   cursor: default;
 }
 
+#loading {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: grid;
+  place-content: center;
+  background: rgb(0 0 0 / 62%);
+  color: white;
+  text-align: center;
+  font: 800 clamp(2rem, 9vw, 7rem)/1.1 system-ui;
+}
+#hold { font-size: .45em; margin-top: .5em; }
+#loading[hidden] { display: none; }
+
 #stage {
   position: relative;
   width: 100%;

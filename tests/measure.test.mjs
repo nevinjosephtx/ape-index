@@ -86,6 +86,7 @@ test("tilted person: tilt recovered and ape unchanged", () => {
   const r = measure(scene(tilted), W, H);
   assert.equal(r.people.length, 2);
   assert.ok(Math.abs(r.people[0].tiltDeg - 8) < 1.5, `tilt ${r.people[0].tiltDeg}`);
+  assert.equal(r.ready, false);
   assert.ok(Math.abs(r.people[0].ape - level.people[0].ape) < 0.03, `ape ${r.people[0].ape}`);
 });
 
@@ -259,6 +260,28 @@ test("Tracker: identical apes give a tie", () => {
   const s = feed(tracker, result, 0, 6000);
   assert.equal(s.phase, "done");
   assert.equal(s.final.winner, "tie");
+});
+
+test("Reject unequal reach, bent arms and unequal arm thickness", () => {
+  for (const arms of [
+    [[210, 152, 460, 192]],
+    [[180, 152, 400, 192], [400, 171, 460, 211]],
+    [[180, 152, 320, 192], [320, 162, 460, 182]],
+  ]) {
+    const mask = new Uint8Array(W * H);
+    paint(mask, [[290, 100, 350, 359], ...arms]);
+    assert.equal(measure(mask, W, H).ready, false);
+  }
+});
+
+test("A bad frame at the deadline cannot finalize a ratio", () => {
+  const tracker = new Tracker();
+  const good = measure(scene(twoPeople()), W, H);
+  feed(tracker, good, 0, 4900);
+  const invalid = tracker.update(measure(scene([]), W, H), 5000);
+  assert.equal(invalid.final, null);
+  assert.equal(invalid.capturing, false);
+  assert.equal(tracker.update(good, 5100).phase, "done");
 });
 
 test("Tracker: reset() returns to waiting", () => {

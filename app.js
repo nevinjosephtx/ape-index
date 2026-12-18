@@ -31,7 +31,8 @@ let stream = null;
 let currentDeviceId = null;
 let running = false; // camera is open and the loop may segment
 let frozen = false; // tracker finished; result is shown and frozen
-let lastGood = null; // last measure() result that had exactly 2 people
+let lastGood = null;
+const loading = $("loading");
 const tracker = new Tracker();
 let lastSegAt = -Infinity;
 
@@ -89,6 +90,7 @@ async function populateCameras() {
 
 function resetMeasurement() {
   tracker.reset();
+  loading.hidden = true;
   frozen = false;
   lastGood = null;
   againBtn.hidden = true;
@@ -176,7 +178,7 @@ function onResult(result) {
   }
 
   const m = measure(mirrorRows(raw, w, h), w, h);
-  if (m.people.length) lastGood = m;
+  if (m.ready) lastGood = m;
 
   const st = tracker.update(m, performance.now());
   if (st.phase === "done") {
@@ -195,6 +197,7 @@ function frame(now) {
     segmenter.segmentForVideo(video, performance.now(), onResult);
   } catch (err) {
     console.error(err);
+    loading.hidden = true;
     setStatus("Segmentation error: " + err.message);
   }
 }
@@ -257,7 +260,8 @@ function drawPeople(res, boxColors, silhouetteColors) {
     let ty = Math.min(...ys) - 8;
     if (ty < 24) ty = Math.max(...ys) + 26; // no room above: put the label below
     const tx = Math.min(...xs);
-    const label = p.ape.toFixed(2);
+    const label = frozen ? tracker.final[i ? "right" : "left"].ape.toFixed(2)
+      : p.issues.length || res.issues.length ? "Adjust" : "Ready";
     ctx.lineWidth = 4;
     ctx.strokeStyle = "#fff";
     ctx.strokeText(label, tx, ty);
@@ -268,19 +272,26 @@ function drawPeople(res, boxColors, silhouetteColors) {
 
 function render(st, m) {
   setStatus(st.message);
-  if (st.phase === "measuring") {
+  loading.hidden = !st.capturing;
+  cols.right.col.hidden = m?.people.length === 1;
+  cols.left.label.textContent = cols.right.col.hidden ? "You" : "Left";
+  if (st.capturing) {
+    $("hold").textContent = `Hold still · ${Math.floor(st.progress * 100)}%`;
     progressEl.hidden = false;
     fillEl.style.width = `${Math.round(st.progress * 100)}%`;
   } else {
     progressEl.hidden = true;
   }
   // Live: green while a person has no issues, red while they have some.
-  const live = m ? m.people.map((p) => (p.issues.length ? RED : GREEN)) : [];
-  drawPeople(m, [MAUVE, MAUVE], live);
+  const live = m ? m.people.map(p => p.issues.length || m.issues.length || (m.ready && !st.capturing) ? RED : GREEN) : [];
+  drawPeople(m, live, live);
 }
 
 function finish(st) {
   frozen = true;
+  loading.hidden = true;
+  cols.right.col.hidden = st.final.winner === "solo";
+  cols.left.label.textContent = cols.right.col.hidden ? "You" : "Left";
   progressEl.hidden = true;
   setStatus(st.message);
 
@@ -295,7 +306,7 @@ function finish(st) {
         ? [GREEN, RED]
         : [RED, GREEN];
 
-  drawPeople(lastGood, colors, colors);
+  drawPeople(lastGood, colors, colors.map(() => GREEN));
 
   const shown = solo ? ["left"] : ["left", "right"];
   shown.forEach((side, i) => {
