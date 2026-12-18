@@ -25,20 +25,29 @@ export function measure(mask, w, h) {
   const top2 = blobs.slice(0, 2).sort((a, b) => a.cx - b.cx);
   const people = top2.map((blob) => measurePerson(blob, w, h));
 
+  // labels: 0 = background or ignored blob, 1 = people[0], 2 = people[1].
+  const labels = new Uint8Array(w * h);
+  top2.forEach((blob, i) => {
+    for (const p of blob.pixels) labels[p] = i + 1;
+  });
+
   const issues = [];
   if (blobs.length === 0) {
     issues.push("No one in frame");
-  } else if (blobs.length === 1) {
-    issues.push(people[0].ape > TOUCHING_APE ? "Step apart, you are touching" : "Need two people");
+  } else if (blobs.length === 1 && people[0].ape > TOUCHING_APE) {
+    people[0].issues.unshift("Step apart, you are touching");
   }
   if (blobs.length >= 3 && blobs[2].area > THIRD_BLOB_FRACTION * blobs[1].area) {
     issues.push("Only two people in frame");
   }
 
   const tiltDeg = people.length ? people.reduce((sum, p) => sum + p.tiltDeg, 0) / people.length : 0;
-  const ready = people.length === 2 && issues.length === 0 && people.every((p) => p.issues.length === 0);
+  const ready =
+    (people.length === 1 || people.length === 2) &&
+    issues.length === 0 &&
+    people.every((p) => p.issues.length === 0);
 
-  return { people, tiltDeg, issues, ready };
+  return { people, tiltDeg, issues, ready, labels };
 }
 
 // 8-connected components via iterative flood fill.
@@ -215,9 +224,13 @@ const round2 = (x) => Math.round(x * 100) / 100;
 
 function waitingMessage(result) {
   if (result.issues.length) return result.issues[0];
+  const solo = result.people.length === 1;
   for (let i = 0; i < result.people.length; i++) {
     const p = result.people[i];
-    if (p.issues.length) return (i === 0 ? "Left person: " : "Right person: ") + p.issues[0];
+    if (p.issues.length) {
+      const prefix = solo ? "Person: " : i === 0 ? "Left person: " : "Right person: ";
+      return prefix + p.issues[0];
+    }
   }
   return "Get in position";
 }
@@ -235,6 +248,7 @@ export class Tracker {
     this.samples = [];
     this.startMs = null;
     this.badSince = null;
+    this.count = null; // people in frame when measuring started
     this.lastMs = 0;
     this.message = "Get in position";
     this.final = null;
@@ -249,18 +263,20 @@ export class Tracker {
       this.reset();
     }
 
-    const usable = result.ready && (this.phase === "waiting" || !this.jumped(result));
+    // A change in the number of people counts as "not ready" while measuring.
+    const countChanged = this.phase === "measuring" && result.people.length !== this.count;
+    const usable =
+      result.ready && !countChanged && (this.phase === "waiting" || !this.jumped(result));
     if (usable) {
       if (this.phase === "waiting") {
         this.phase = "measuring";
         this.startMs = nowMs;
         this.samples = [];
+        this.count = result.people.length;
       }
       this.badSince = null;
-      this.samples.push({
-        left: pick(result.people[0]),
-        right: pick(result.people[1]),
-      });
+      const [a, b] = result.people;
+      this.samples.push({ left: pick(a), right: b ? pick(b) : null });
       this.message = "Hold still, measuring";
     } else {
       if (this.phase === "measuring" && this.badSince === null) this.badSince = nowMs;
@@ -273,10 +289,10 @@ export class Tracker {
 
   // True when either person's ape is far from the running median (they moved).
   jumped(result) {
-    return [0, 1].some((i) => {
+    return result.people.some((p, i) => {
       const side = i === 0 ? "left" : "right";
       const m = median(this.samples.map((s) => s[side].ape));
-      return Math.abs(result.people[i].ape - m) > MAX_JUMP;
+      return Math.abs(p.ape - m) > MAX_JUMP;
     });
   }
 
@@ -299,12 +315,16 @@ export class Tracker {
       height: median(this.samples.map((s) => s[side].height)),
     });
     const left = summarize("left");
-    const right = summarize("right");
-    const l = round2(left.ape);
-    const r = round2(right.ape);
-    const winner = l === r ? "tie" : l > r ? "left" : "right";
+    if (this.count === 1) {
+      this.final = { left, right: null, winner: "solo" };
+    } else {
+      const right = summarize("right");
+      const l = round2(left.ape);
+      const r = round2(right.ape);
+      const winner = l === r ? "tie" : l > r ? "left" : "right";
+      this.final = { left, right, winner };
+    }
     this.phase = "done";
-    this.final = { left, right, winner };
     this.message = "Done";
   }
 

@@ -109,17 +109,37 @@ test("hand touching left edge: Left hand is out of frame, not ready", () => {
   assert.ok(r.people[0].issues.includes("Left hand is out of frame"), JSON.stringify(r.people[0].issues));
 });
 
-test("one person only: Need two people", () => {
-  const r = measure(scene([tPose({ cx: 320, top: 100, height: 260, span: 286 })]), W, H);
+test("one person level T-pose: ready, labels mark only that person", () => {
+  const mask = scene([tPose({ cx: 320, top: 100, height: 260, span: 286 })]);
+  const r = measure(mask, W, H);
   assert.equal(r.people.length, 1);
-  assert.deepEqual(r.issues, ["Need two people"]);
-  assert.equal(r.ready, false);
+  assert.deepEqual(r.issues, []);
+  assert.equal(r.ready, true);
+  const area = mask.reduce((n, v) => n + (v ? 1 : 0), 0);
+  let count = 0;
+  for (const v of r.labels) {
+    assert.ok(v === 0 || v === 1, `unexpected label ${v}`);
+    if (v === 1) count++;
+  }
+  assert.equal(count, area);
 });
 
-test("arms touching: Step apart, you are touching", () => {
+test("arms touching: person issue Step apart, not ready", () => {
   const r = measure(scene([tPose({ cx: 320, top: 100, height: 260, span: 620 })]), W, H);
-  assert.deepEqual(r.issues, ["Step apart, you are touching"]);
+  assert.deepEqual(r.issues, []);
+  assert.equal(r.people[0].issues[0], "Step apart, you are touching");
   assert.equal(r.ready, false);
+  assert.equal(new Tracker().update(r, 0).message, "Person: Step apart, you are touching");
+});
+
+test("two people: labels are 1 on the left person and 2 on the right", () => {
+  const mask = scene(twoPeople());
+  const r = measure(mask, W, H);
+  for (let i = 0; i < mask.length; i++) {
+    const x = i % W;
+    if (!mask[i]) assert.equal(r.labels[i], 0, `pixel ${i} should be 0`);
+    else assert.equal(r.labels[i], x < 320 ? 1 : 2, `pixel ${i} label`);
+  }
 });
 
 test("empty mask: No one in frame", () => {
@@ -179,6 +199,31 @@ test("Tracker: 6 s of ready results at 10 fps finishes with the correct winner",
   const after = tracker.update(measure(new Uint8Array(W * H), W, H), 7000);
   assert.equal(after.phase, "done");
   assert.equal(after.final.winner, "left");
+});
+
+test("Tracker: solo run of 6 s at 10 fps finishes with winner solo", () => {
+  const result = measure(scene([tPose({ cx: 320, top: 100, height: 260, span: 286 })]), W, H);
+  const tracker = new Tracker();
+  const done = feed(tracker, result, 0, 6000);
+  assert.equal(done.phase, "done");
+  assert.equal(done.final.winner, "solo");
+  assert.equal(done.final.right, null);
+  assert.ok(Math.abs(done.final.left.ape - 1.1) < 0.02);
+});
+
+test("Tracker: person count change while measuring resets after 600 ms", () => {
+  const two = measure(scene(twoPeople()), W, H);
+  const solo = measure(scene([tPose({ cx: 320, top: 100, height: 260, span: 286 })]), W, H);
+  const tracker = new Tracker();
+  feed(tracker, two, 0, 3000);
+  const during = feed(tracker, solo, 3100, 3500);
+  assert.equal(during.phase, "measuring"); // under 600 ms: not reset yet
+  const restarted = feed(tracker, solo, 3600, 4000);
+  assert.equal(restarted.phase, "measuring");
+  assert.ok(restarted.progress < 0.1, `progress ${restarted.progress} should restart from zero`);
+  const done = feed(tracker, solo, 4100, 8900);
+  assert.equal(done.phase, "done");
+  assert.equal(done.final.winner, "solo");
 });
 
 test("Tracker: a 1 s gap of not-ready resets to waiting", () => {

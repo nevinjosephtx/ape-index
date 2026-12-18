@@ -8,6 +8,7 @@ const SEG_INTERVAL_MS = 100; // ~10 fps
 const MAUVE = COLORS.mauve;
 const GREEN = COLORS.green;
 const RED = COLORS.red;
+const TINT_ALPHA = 0.4;
 
 const $ = (id) => document.getElementById(id);
 const video = $("video");
@@ -21,8 +22,8 @@ const startBtn = $("start");
 const cameraSel = $("camera");
 const againBtn = $("again");
 const cols = {
-  left: { col: $("col-left"), ape: $("ape-left"), detail: $("detail-left") },
-  right: { col: $("col-right"), ape: $("ape-right"), detail: $("detail-right") },
+  left: { col: $("col-left"), label: $("col-left").querySelector(".label"), ape: $("ape-left"), detail: $("detail-left") },
+  right: { col: $("col-right"), label: $("col-right").querySelector(".label"), ape: $("ape-right"), detail: $("detail-right") },
 };
 
 let segmenter = null;
@@ -95,9 +96,12 @@ function resetMeasurement() {
   fillEl.style.width = "0";
   for (const side of Object.keys(cols)) {
     cols[side].col.style.color = "";
+    cols[side].ape.style.color = "";
     cols[side].ape.textContent = "\u2014";
     cols[side].detail.textContent = "";
   }
+  cols.left.label.textContent = "Left";
+  cols.right.col.hidden = false;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 }
 
@@ -172,7 +176,7 @@ function onResult(result) {
   }
 
   const m = measure(mirrorRows(raw, w, h), w, h);
-  if (m.people.length === 2) lastGood = m;
+  if (m.people.length) lastGood = m;
 
   const st = tracker.update(m, performance.now());
   if (st.phase === "done") {
@@ -198,12 +202,38 @@ requestAnimationFrame(frame);
 
 // ---------- drawing and UI ----------
 
-function drawPeople(res, colors) {
+// Paints each person's silhouette (from measure()'s labels) with a translucent color.
+// colors[i] is the color for person i; one ImageData buffer is reused across frames.
+let tintImage = null;
+function tintSilhouettes(labels, colors) {
+  if (!tintImage || tintImage.width !== canvas.width || tintImage.height !== canvas.height) {
+    tintImage = ctx.createImageData(canvas.width, canvas.height);
+  }
+  const data = tintImage.data;
+  data.fill(0);
+  const rgb = colors.map((hex) => [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16)));
+  const alpha = Math.round(TINT_ALPHA * 255);
+  for (let i = 0; i < labels.length; i++) {
+    const label = labels[i];
+    if (!label || !rgb[label - 1]) continue;
+    const [r, g, b] = rgb[label - 1];
+    const o = i * 4;
+    data[o] = r;
+    data[o + 1] = g;
+    data[o + 2] = b;
+    data[o + 3] = alpha;
+  }
+  ctx.putImageData(tintImage, 0, 0);
+}
+
+// silhouetteColors[i] tints person i; boxColors[i] colors person i's box and dots.
+function drawPeople(res, boxColors, silhouetteColors) {
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   if (!res) return;
+  tintSilhouettes(res.labels, silhouetteColors);
 
   res.people.forEach((p, i) => {
-    const c = colors[i] ?? MAUVE;
+    const c = boxColors[i] ?? MAUVE;
     const xs = p.box.map((q) => q[0]);
     const ys = p.box.map((q) => q[1]);
 
@@ -244,7 +274,9 @@ function render(st, m) {
   } else {
     progressEl.hidden = true;
   }
-  drawPeople(m, [MAUVE, MAUVE]);
+  // Live: green while a person has no issues, red while they have some.
+  const live = m ? m.people.map((p) => (p.issues.length ? RED : GREEN)) : [];
+  drawPeople(m, [MAUVE, MAUVE], live);
 }
 
 function finish(st) {
@@ -253,19 +285,33 @@ function finish(st) {
   setStatus(st.message);
 
   const f = st.final;
+  const solo = f.winner === "solo";
   // Index 0 = left person, index 1 = right person (measure() sorts left to right).
-  const colors =
-    f.winner === "tie" ? [MAUVE, MAUVE] : f.winner === "left" ? [GREEN, RED] : [RED, GREEN];
+  const colors = solo
+    ? [GREEN]
+    : f.winner === "tie"
+      ? [MAUVE, MAUVE]
+      : f.winner === "left"
+        ? [GREEN, RED]
+        : [RED, GREEN];
 
-  drawPeople(lastGood, colors);
+  drawPeople(lastGood, colors, colors);
 
-  ["left", "right"].forEach((side, i) => {
+  const shown = solo ? ["left"] : ["left", "right"];
+  shown.forEach((side, i) => {
     const d = f[side];
     cols[side].col.style.color = colors[i];
     cols[side].ape.textContent = d.ape.toFixed(2);
     cols[side].detail.textContent =
       `span ${Math.round(d.span)} px \u00b7 height ${Math.round(d.height)} px`;
   });
+
+  if (solo) {
+    cols.left.label.textContent = "You";
+    cols.left.col.style.color = "";
+    cols.left.ape.style.color = "#111";
+    cols.right.col.hidden = true;
+  }
 
   againBtn.hidden = false;
   video.pause();
