@@ -64,6 +64,7 @@ let lastSegAt = -Infinity;
 
 function setStatus(text) {
   statusEl.textContent = text;
+  $("closer").hidden = !/move closer/i.test(text);
 }
 
 // ---------- model ----------
@@ -122,6 +123,7 @@ async function populateCameras() {
 function resetMeasurement() {
   clearTimeout(loadingTimer);
   $("loading").hidden = true;
+  $("closer").hidden = true;
   hold.reset();
   final = null;
   shot.hidden = true;

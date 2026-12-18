@@ -73,6 +73,7 @@ button:disabled {
 }
 
 #stage {
+  container-type: inline-size;
   position: relative;
   width: 100%;
   aspect-ratio: 4 / 3;
@@ -130,6 +131,20 @@ button:disabled {
 .col .detail {
   font-size: 14px;
   font-variant-numeric: tabular-nums;
+}
+#closer {
+  position: absolute;
+  inset: 50% 0 auto;
+  transform: translateY(-50%);
+  background: #ce001b;
+  color: white;
+  font: 1000 11.5cqw/1.05 system-ui, sans-serif;
+  letter-spacing: -.04em;
+  padding: 4cqw 0;
+  text-align: center;
+  border-block: .7cqw solid white;
+  box-shadow: 0 0 4cqw #0008;
+  pointer-events: none;
 }
 #loading {
   position: absolute;

@@ -188,4 +188,15 @@ test("camera loop pauses, loads and displays frozen pixel results", async () => 
     fixture,maskFixture:{getAsUint8Array:()=>local,close(){}},
     requestAnimationFrame:()=>{},performance:{now:()=>0}});
   assert.match(result,/Hold still/);
+  assert.equal(els.closer.hidden,true);
+  local.fill(0,195*side);
+  runInNewContext(source + `
+    shot.width=640; shot.height=480;
+    poseModel={detect:input=>({landmarks:input===shot?[]:[fixture]})};
+    detectionInput();
+    onResult({categoryMask:maskFixture});
+  `,{document,measure,soloPose,pixelResult,GreenHold,COLORS:{red:"#ff0000"},
+    fixture,maskFixture:{getAsUint8Array:()=>local,close(){}},
+    requestAnimationFrame:()=>{},performance:{now:()=>0}});
+  assert.equal(els.closer.hidden,false);
 });
