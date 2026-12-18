@@ -115,6 +115,28 @@ test("foot visibility is required even when the silhouette looks valid", () => {
   assert.match(r.message,/feet/);
 });
 
+test("small distant silhouette stays visible despite a missing shoulder pixel", () => {
+  const mask = new Uint8Array(W*H);
+  paint(mask,[[312,180,328,279],[270,200,370,206]]);
+  mask[200*W+320] = 0;
+  const points = pose(320).map((k,i)=>({...k,y:(i>=27?277:i>=23?225:200)/H}));
+  const r = measure(mask,W,H,soloPose([points]));
+  assert.equal(r.people.length,1);
+  assert.equal(r.ready,false);
+  assert.match(r.message,/move closer/);
+});
+
+test("small full-body poses can qualify below the former area threshold", () => {
+  const mask = new Uint8Array(W*H);
+  paint(mask,[[310,180,330,310],[255,205,385,213]]);
+  const points = pose(320).map((k,i)=>({...k,y:(i>=27?307:i>=23?245:209)/H}));
+  assert.equal(measure(mask,W,H,soloPose([points])).ready,true);
+  points[11].visibility=.5;
+  const r = measure(mask,W,H,soloPose([points]));
+  assert.equal(r.people.length,1);
+  assert.equal(r.ready,false);
+});
+
 test("camera loop pauses, loads and displays frozen pixel results", async () => {
   const {readFileSync} = await import("node:fs");
   const {runInNewContext} = await import("node:vm");
@@ -146,4 +168,24 @@ test("camera loop pauses, loads and displays frozen pixel results", async () => 
   assert.equal(els.loading.hidden,true);
   assert.match(els.detail.textContent,/286 px.*259 px/);
   assert.equal(els.ape.textContent,"1.10");
+
+  // Force a full-frame miss. A centered crop should preserve native distances.
+  const side = Math.ceil(H*.68);
+  const local = new Uint8Array(side*side);
+  for (let y=0;y<side;y++)
+    local.fill(1,y*side+153,y*side+174);
+  local.fill(0,0,95*side);
+  local.fill(0,226*side);
+  for(let y=120;y<=128;y++) local.fill(1,y*side+98,y*side+229);
+  const fixture = pose(320).map((k,i)=>({...k,x:.5,y:(i>=27?222:i>=23?160:124)/side}));
+  const result = runInNewContext(source + `
+    shot.width=640; shot.height=480;
+    poseModel={detect:input=>({landmarks:input===shot?[]:[fixture]})};
+    detectionInput();
+    onResult({categoryMask:maskFixture});
+    $("status").textContent
+  `,{document,measure,soloPose,pixelResult,GreenHold,COLORS:{green:"#00ff00",red:"#ff0000"},
+    fixture,maskFixture:{getAsUint8Array:()=>local,close(){}},
+    requestAnimationFrame:()=>{},performance:{now:()=>0}});
+  assert.match(result,/Hold still/);
 });

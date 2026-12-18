@@ -1,5 +1,5 @@
 import { FilesetResolver, ImageSegmenter, PoseLandmarker } from "./vendor/tasks-vision/vision_bundle.mjs";
-import { measure, GreenHold, soloPose, pixelResult, COLORS } from "./measure.js?v=solo1";
+import { measure, GreenHold, soloPose, pixelResult, COLORS } from "./measure.js?v=range2";
 
 const MODEL_PATH = "./models/selfie_multiclass_256x256.tflite";
 const WASM_PATH = "./vendor/tasks-vision/wasm";
@@ -35,6 +35,31 @@ shot.style.transform = "scaleX(-1)";
 shot.hidden = true;
 stage.insertBefore(shot, canvas);
 const cameraContext = shot.getContext("2d");
+const zoom = document.createElement("canvas");
+let crop = null, searchIndex = 0;
+
+function detectionInput() {
+  const {width:w,height:h} = shot;
+  crop = null;
+  pose = soloPose(poseModel.detect(shot).landmarks);
+  const torso = pose && (pose[23].y + pose[24].y - pose[11].y - pose[12].y)*h/2;
+  if (pose && torso >= Math.min(w,h)*.13) return shot;
+
+  // Retry on a native-resolution square. Sweep across the frame on misses.
+  const position = [.5,.25,.75][searchIndex++ % 3];
+  const cx = pose ? (1-(pose[11].x+pose[12].x)/2)*w : w*(w>h ? position : .5);
+  const cy = pose ? (pose[23].y+pose[24].y)*h/2 : h*(h>w ? position : .5);
+  const side = Math.min(w,h,Math.ceil(Math.max(torso*6, Math.min(w,h)*.68)));
+  const x = Math.max(0,Math.min(w-side,Math.round(cx-side/2)));
+  const y = Math.max(0,Math.min(h-side,Math.round(cy-side/2)));
+  if (zoom.width !== side || zoom.height !== side) zoom.width = zoom.height = side;
+  zoom.getContext("2d").drawImage(shot,x,y,side,side,0,0,side,side);
+  const retry = soloPose(poseModel.detect(zoom).landmarks);
+  if (!retry) return shot;
+  crop = {x,y,side};
+  pose = retry.map(k => ({...k,x:1-(x+(1-k.x)*side)/w,y:(y+k.y*side)/h}));
+  return zoom;
+}
 let lastSegAt = -Infinity;
 
 function setStatus(text) {
@@ -48,7 +73,8 @@ async function loadSegmenter() {
   const fileset = await FilesetResolver.forVisionTasks(WASM_PATH);
   poseModel = await PoseLandmarker.createFromOptions(fileset, {
     baseOptions: {modelAssetPath: "./models/pose_landmarker_lite.task"},
-    runningMode: "IMAGE", numPoses: 1, minPoseDetectionConfidence: .65
+    runningMode: "IMAGE", numPoses: 1, minPoseDetectionConfidence: .40,
+    minPosePresenceConfidence: .40
   });
   const options = (delegate) => ({
     baseOptions: { modelAssetPath: MODEL_PATH, delegate },
@@ -166,10 +192,16 @@ function mirrorRows(src, w, h) {
 function onResult(result) {
   const cm = result.categoryMask;
   if (!cm) throw new Error("Missing camera mask");
-  const w = cm.width;
-  const h = cm.height;
-  const raw = new Uint8Array(cm.getAsUint8Array()); // copy before closing
+  const {width:w,height:h} = shot;
+  let raw = new Uint8Array(cm.getAsUint8Array());
   cm.close();
+  if (crop) {
+    const {x,y,side} = crop;
+    const full = new Uint8Array(w*h);
+    for (let row=0;row<side;row++)
+      full.set(raw.subarray(row*side,(row+1)*side),(row+y)*w+x);
+    raw = full;
+  }
 
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w;
@@ -177,6 +209,15 @@ function onResult(result) {
   }
 
   const m = measure(mirrorRows(raw,w,h),w,h,pose);
+  if (crop && m.ready) {
+    const {x,y,side} = crop;
+    const points = Object.values(m.people[0].extremes);
+    if (points.some(([px,py]) => px <= w-x-side+2 || px >= w-x-3 ||
+        py <= y+2 || py >= y+side-3)) {
+      m.ready = false;
+      m.message = "Center your whole body in view";
+    }
+  }
   const progress = hold.update(m.ready, performance.now());
   const colors = [m.ready ? GREEN : RED];
   drawPeople(m, colors, colors);
@@ -212,8 +253,7 @@ function frame(now) {
       shot.height = video.videoHeight;
     }
     cameraContext.drawImage(video, 0, 0);
-    pose = soloPose(poseModel.detect(shot).landmarks);
-    segmenter.segmentForVideo(shot, performance.now(), onResult);
+    segmenter.segmentForVideo(detectionInput(), performance.now(), onResult);
   } catch (err) {
     console.error(err);
     hold.reset();

@@ -3,7 +3,6 @@
 
 export const COLORS = { blue: "#1f4fd1", green: "#1a9b4b", red: "#d43a3a", mauve: "#b784a7" };
 
-const MIN_BLOB_FRACTION = 0.015; // blobs smaller than this share of the frame are noise
 const MAX_TILT_DEG = 20;
 const TILT_SEARCH_POINTS = 20000; // cap on pixels used while searching the tilt angle
 const EDGE_PX = 2;
@@ -23,9 +22,9 @@ export class GreenHold {
 
 export function soloPose(poses) {
   const p = poses[0];
-  if (!p || ![0,11,12,23,24].every(i => p[i]?.visibility > .65 &&
+  if (!p || ![0,11,12,23,24].every(i => p[i]?.visibility > .40 &&
       p[i].x > 0 && p[i].x < 1 && p[i].y > 0 && p[i].y < 1) ||
-      p[23].y + p[24].y - p[11].y - p[12].y <= .12) return null;
+      p[23].y + p[24].y - p[11].y - p[12].y <= .045) return null;
   return p.map(k => ({...k, x: 1 - k.x}));
 }
 
@@ -50,13 +49,22 @@ export function measure(mask, w, h, pose) {
   if (!pose) return empty("Stand facing the camera");
   const midpoint = i => Math.floor((pose[i].x + pose[i+1].x)*w/2)
     + w*Math.floor((pose[i].y + pose[i+1].y)*h/2);
-  const seed = midpoint(11);
-  if (!mask[seed]) return empty("Keep your shoulders visible");
+  const shoulder = midpoint(11), hip = midpoint(23);
+  // A single missing segmentation pixel should not erase a whole person.
+  const spine = [0,.25,.5,.75,1].map(t =>
+    Math.round((shoulder%w)*(1-t)+(hip%w)*t) +
+    w*Math.round(Math.floor(shoulder/w)*(1-t)+Math.floor(hip/w)*t));
+  const seed = spine.find(i => mask[i]);
+  if (seed === undefined) return empty("Move closer or improve the lighting");
   const blob = torsoBlob(mask,w,h,seed,labels);
-  if (!labels[midpoint(23)] || blob.area < MIN_BLOB_FRACTION*w*h)
+  if (spine.filter(i => labels[i]).length < 3 || blob.area < 80)
     return empty("Keep your whole body in view");
   const person = measurePerson(blob,w,h);
-  if (!checkFeet(pose,blob,w,h)) person.issues.unshift("Show both feet with space below them");
+  if (blob.maxY-blob.minY < 120)
+    person.issues.unshift("Detected — move closer for an accurate reading");
+  else if (![0,11,12,23,24].every(i => pose[i].visibility > .65))
+    person.issues.unshift("Face the camera in brighter light");
+  else if (!checkFeet(pose,blob,w,h)) person.issues.unshift("Show both feet with space below them");
   return {people:[person], labels, ready: !person.issues.length,
     message: person.issues[0] || "Hold still"};
 }
