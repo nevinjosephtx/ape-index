@@ -9,7 +9,7 @@
 <body>
   <main>
     <h1>Ape Index</h1>
-    <p class="lead">Stand alone or side by side. Face the camera, feet together, arms straight at shoulder height. Keep fingertips and feet in view.</p>
+    <p class="lead">Start alone or together. The first valid pose freezes instantly. Face the camera, feet together, arms straight at shoulder height. Keep fingertips and feet in view.</p>
 
     <div class="controls">
       <select id="camera" aria-label="Camera" hidden></select>
@@ -19,11 +19,9 @@
     <div id="stage">
       <video id="video" playsinline muted autoplay></video>
       <canvas id="overlay"></canvas>
-      <div id="loading" hidden aria-hidden="true">Loading…<small id="hold"></small></div>
     </div>
 
     <p id="status" role="status"></p>
-    <div id="progress" hidden><div id="fill"></div></div>
 
     <section class="results" aria-live="polite">
       <div class="col" id="col-left">

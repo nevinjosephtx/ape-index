@@ -5,7 +5,7 @@ Estimate a person's **ape index** (arm span ÷ height) from a single photo, usin
 ## The idea
 
 1. Take a photo of a person standing straight, facing the camera, arms stretched out horizontally (a "T-pose").
-2. Run [Google MediaPipe](https://ai.google.dev/edge/mediapipe) image segmentation to cut the person out from the background as a binary silhouette mask. Only the silhouette is used: no pose or hand landmarks.
+2. Run [Google MediaPipe](https://ai.google.dev/edge/mediapipe) image segmentation to cut the person out from the background as a binary silhouette mask. MediaPipe Pose Landmarker Lite checks the torso and both feet before capture.
 3. From the mask:
    - **Arm span** = rightmost person pixel − leftmost person pixel (horizontal extent).
    - **Height** = bottommost person pixel − topmost person pixel (vertical extent).
@@ -16,8 +16,8 @@ A ratio above 1.0 means arm span is longer than height (a "positive" ape index),
 ## Use it
 
 1. Open https://nevinjosephtx.github.io/ape-index/ and allow camera access.
-2. Two people stand side by side in a T-pose, arms straight out, with whole bodies in frame. MediaPipe runs in the browser with the selfie_multiclass model and cuts out each person. Camera tilt is corrected per person.
-3. Hold still for about 5 seconds. Green = bigger ape index, red = smaller.
+2. Start alone or with both people visible. Use Reset participants to change the initial count before capture.
+3. Face forward with arms level and space below both feet. Red indicates a correction. The first valid frame freezes in green and gives the ratio immediately.
 
 ## Run locally
 

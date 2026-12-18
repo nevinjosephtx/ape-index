@@ -1,5 +1,5 @@
-import { FilesetResolver, ImageSegmenter } from "./vendor/tasks-vision/vision_bundle.mjs";
-import { measure, Tracker, COLORS } from "./measure.js";
+import { FilesetResolver, ImageSegmenter, PoseLandmarker } from "./vendor/tasks-vision/vision_bundle.mjs";
+import { measure, Session, capture, COLORS } from "./measure.js";
 
 const MODEL_PATH = "./models/selfie_multiclass_256x256.tflite";
 const WASM_PATH = "./vendor/tasks-vision/wasm";
@@ -16,8 +16,8 @@ const canvas = $("overlay");
 const ctx = canvas.getContext("2d");
 const stage = $("stage");
 const statusEl = $("status");
-const progressEl = $("progress");
-const fillEl = $("fill");
+
+
 const startBtn = $("start");
 const cameraSel = $("camera");
 const againBtn = $("again");
@@ -30,10 +30,15 @@ let segmenter = null;
 let stream = null;
 let currentDeviceId = null;
 let running = false; // camera is open and the loop may segment
-let frozen = false; // tracker finished; result is shown and frozen
+let frozen = false;
 let lastGood = null;
-const loading = $("loading");
-const tracker = new Tracker();
+const session = new Session();
+let poseModel, poses, final;
+const shot = document.createElement("canvas");
+shot.style.transform = "scaleX(-1)";
+shot.hidden = true;
+stage.insertBefore(shot, canvas);
+const cameraContext = shot.getContext("2d");
 let lastSegAt = -Infinity;
 
 function setStatus(text) {
@@ -45,6 +50,10 @@ function setStatus(text) {
 async function loadSegmenter() {
   setStatus("Loading model…");
   const fileset = await FilesetResolver.forVisionTasks(WASM_PATH);
+  poseModel = await PoseLandmarker.createFromOptions(fileset, {
+    baseOptions: {modelAssetPath: "./models/pose_landmarker_lite.task"},
+    runningMode: "IMAGE", numPoses: 2, minPoseDetectionConfidence: .65
+  });
   const options = (delegate) => ({
     baseOptions: { modelAssetPath: MODEL_PATH, delegate },
     runningMode: "VIDEO",
@@ -89,13 +98,13 @@ async function populateCameras() {
 }
 
 function resetMeasurement() {
-  tracker.reset();
-  loading.hidden = true;
+  session.reset();
+  shot.hidden = true;
   frozen = false;
   lastGood = null;
   againBtn.hidden = true;
-  progressEl.hidden = true;
-  fillEl.style.width = "0";
+
+
   for (const side of Object.keys(cols)) {
     cols[side].col.style.color = "";
     cols[side].ape.style.color = "";
@@ -177,11 +186,11 @@ function onResult(result) {
     canvas.height = h;
   }
 
-  const m = measure(mirrorRows(raw, w, h), w, h);
+  const m = measure(mirrorRows(raw, w, h), w, h, poses, session.count);
   if (m.ready) lastGood = m;
 
-  const st = tracker.update(m, performance.now());
-  if (st.phase === "done") {
+  const st = capture(m);
+  if (st.final) {
     finish(st);
   } else {
     render(st, m);
@@ -194,10 +203,15 @@ function frame(now) {
   if (now - lastSegAt < SEG_INTERVAL_MS) return;
   lastSegAt = now;
   try {
-    segmenter.segmentForVideo(video, performance.now(), onResult);
+    if (shot.width !== video.videoWidth || shot.height !== video.videoHeight) {
+      shot.width = video.videoWidth;
+      shot.height = video.videoHeight;
+    }
+    cameraContext.drawImage(video, 0, 0);
+    poses = session.select(poseModel.detect(shot).landmarks);
+    segmenter.segmentForVideo(shot, performance.now(), onResult);
   } catch (err) {
     console.error(err);
-    loading.hidden = true;
     setStatus("Segmentation error: " + err.message);
   }
 }
@@ -260,7 +274,7 @@ function drawPeople(res, boxColors, silhouetteColors) {
     let ty = Math.min(...ys) - 8;
     if (ty < 24) ty = Math.max(...ys) + 26; // no room above: put the label below
     const tx = Math.min(...xs);
-    const label = frozen ? tracker.final[i ? "right" : "left"].ape.toFixed(2)
+    const label = frozen ? final[i ? "right" : "left"].ape.toFixed(2)
       : p.issues.length || res.issues.length ? "Adjust" : "Ready";
     ctx.lineWidth = 4;
     ctx.strokeStyle = "#fff";
@@ -271,42 +285,30 @@ function drawPeople(res, boxColors, silhouetteColors) {
 }
 
 function render(st, m) {
+  againBtn.hidden = !session.count;
+  againBtn.textContent = "Reset participants";
   setStatus(st.message);
-  loading.hidden = !st.capturing;
-  cols.right.col.hidden = m?.people.length === 1;
+  cols.right.col.hidden = session.count === 1;
   cols.left.label.textContent = cols.right.col.hidden ? "You" : "Left";
-  if (st.capturing) {
-    $("hold").textContent = `Hold still · ${Math.floor(st.progress * 100)}%`;
-    progressEl.hidden = false;
-    fillEl.style.width = `${Math.round(st.progress * 100)}%`;
-  } else {
-    progressEl.hidden = true;
-  }
-  // Live: green while a person has no issues, red while they have some.
-  const live = m ? m.people.map(p => p.issues.length || m.issues.length || (m.ready && !st.capturing) ? RED : GREEN) : [];
+  const live = m.people.map(p => p.issues.length || m.issues.length ? RED : GREEN);
   drawPeople(m, live, live);
 }
 
 function finish(st) {
+  againBtn.textContent = "Measure again";
   frozen = true;
-  loading.hidden = true;
+  shot.hidden = false;
+  final = st.final;
   cols.right.col.hidden = st.final.winner === "solo";
   cols.left.label.textContent = cols.right.col.hidden ? "You" : "Left";
-  progressEl.hidden = true;
+
   setStatus(st.message);
 
   const f = st.final;
   const solo = f.winner === "solo";
   // Index 0 = left person, index 1 = right person (measure() sorts left to right).
-  const colors = solo
-    ? [GREEN]
-    : f.winner === "tie"
-      ? [MAUVE, MAUVE]
-      : f.winner === "left"
-        ? [GREEN, RED]
-        : [RED, GREEN];
-
-  drawPeople(lastGood, colors, colors.map(() => GREEN));
+  const colors = lastGood.people.map(() => GREEN);
+  drawPeople(lastGood, colors, colors);
 
   const shown = solo ? ["left"] : ["left", "right"];
   shown.forEach((side, i) => {

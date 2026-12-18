@@ -12,16 +12,56 @@ const APE_MIN = 0.85;
 const APE_MAX = 1.2;
 const TOUCHING_APE = 1.6; // a single blob this wide means the two people are touching
 
-const GLITCH_MS = 600; // not-ready streaks longer than this reset the measurement
-const MAX_JUMP = 0.08; // ape change from the running median that counts as "people moved"
-const MIN_SAMPLES = 15;
+// Pose coordinates are mirrored to match the displayed silhouette.
+export class Session {
+  reset() { this.count = 0; this.x = null; }
 
-export function measure(mask, w, h) {
+  select(poses) {
+    const people = poses.filter(p => [0,11,12,23,24].every(i =>
+      p[i]?.visibility > .65 && p[i].x > 0 && p[i].x < 1) &&
+      (p[23].y + p[24].y - p[11].y - p[12].y) > .12)
+      .map(p => p.map(k => ({...k, x: 1 - k.x})));
+    const center = p => (p[11].x + p[12].x) / 2;
+    if (!this.count && people.length) this.count = people.length;
+    if (this.count !== 1 || !people.length) return people;
+    if (this.x != null) people.sort((a,b) => Math.abs(center(a)-this.x) - Math.abs(center(b)-this.x));
+    this.x = center(people[0]);
+    return [people[0]];
+  }
+}
+
+function checkFeet(p, blob, w, h) {
+  const height = blob.maxY - blob.minY;
+  const margin = Math.max(4, h * .015);
+  if (blob.maxY >= h - margin) return false;
+  for (const i of [27,28,29,30,31,32]) {
+    const k = p[i];
+    if (!k || k.visibility < .65 || k.y*h >= h-margin ||
+        k.x*w < margin || k.x*w >= w-margin ||
+        Math.abs(k.y*h - blob.maxY) > height * (i < 29 ? .12 : .075)) return false;
+    if (!blob.pixels.some(pixel => Math.abs(pixel%w-k.x*w) < height*.035 &&
+        Math.abs(Math.floor(pixel/w)-k.y*h) < height*.035)) return false;
+  }
+  return true;
+}
+
+export function measure(mask, w, h, poses = null, expected = 0) {
   const minArea = MIN_BLOB_FRACTION * w * h;
   const blobs = findBlobs(mask, w, h)
     .filter((b) => b.area >= minArea)
     .sort((a, b) => b.area - a.area);
 
+  const matches = new Map();
+  if (poses) {
+    // Require torso landmarks inside the same component. Never assign a blob twice.
+    for (const pose of poses) {
+      const torso = [11, 23].map(i => Math.floor((pose[i].x+pose[i+1].x)*w/2)
+        + w*Math.floor((pose[i].y+pose[i+1].y)*h/2));
+      const blob = blobs.find(b => torso.every(pixel => b.pixels.includes(pixel)));
+      if (blob) matches.set(blob, pose);
+    }
+    for (let i = blobs.length-1; i >= 0; i--) if (!matches.has(blobs[i])) blobs.splice(i,1);
+  }
   const top2 = blobs.slice(0, 2).sort((a, b) => a.cx - b.cx);
   const people = top2.map((blob) => measurePerson(blob, w, h));
 
@@ -32,6 +72,13 @@ export function measure(mask, w, h) {
   });
 
   const issues = [];
+  if (poses) {
+    if (expected && people.length !== expected) issues.push("Keep everyone fully visible and separated");
+    top2.forEach((blob,i) => {
+      if (!checkFeet(matches.get(blob), blob, w, h))
+        people[i].issues.unshift("Show both feet with space below them");
+    });
+  }
   if (blobs.length === 0) {
     issues.push("No one in frame");
   } else if (blobs.length === 1 && people[0].ape > TOUCHING_APE) {
@@ -259,12 +306,6 @@ function measurePerson(blob, w, h) {
   };
 }
 
-function median(values) {
-  const v = values.slice().sort((a, b) => a - b);
-  const mid = v.length >> 1;
-  return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
-}
-
 const round2 = (x) => Math.round(x * 100) / 100;
 
 function waitingMessage(result) {
@@ -280,109 +321,11 @@ function waitingMessage(result) {
   return "Get in position";
 }
 
-// Stability tracker for the 5–10 s capture. Pure: time is passed in (ms).
-export class Tracker {
-  constructor({ holdMs = 5000, maxMs = 10000 } = {}) {
-    this.holdMs = holdMs;
-    this.maxMs = maxMs;
-    this.reset();
-  }
-
-  reset() {
-    this.phase = "waiting";
-    this.samples = [];
-    this.startMs = null;
-    this.badSince = null;
-    this.count = null; // people in frame when measuring started
-    this.lastMs = 0;
-    this.message = "Get in position";
-    this.final = null;
-  }
-
-  update(result, nowMs) {
-    if (this.phase === "done") return this.state();
-    if (this.phase === "measuring" && nowMs - this.lastMs > GLITCH_MS) this.reset();
-
-    // A not-ready streak that lasted too long means the people left: start over.
-    if (this.phase === "measuring" && this.badSince !== null && nowMs - this.badSince > GLITCH_MS) {
-      this.reset();
-    }
-
-    this.lastMs = nowMs;
-    // A change in the number of people counts as "not ready" while measuring.
-    const countChanged = this.phase === "measuring" && result.people.length !== this.count;
-    const usable =
-      result.ready && !countChanged && (this.phase === "waiting" || !this.jumped(result));
-    if (usable) {
-      if (this.phase === "waiting") {
-        this.phase = "measuring";
-        this.startMs = nowMs;
-        this.samples = [];
-        this.count = result.people.length;
-      }
-      if (this.badSince !== null) this.startMs += nowMs - this.badSince;
-      this.badSince = null;
-      const [a, b] = result.people;
-      this.samples.push({ left: pick(a), right: b ? pick(b) : null });
-      this.message = "Hold still, measuring";
-    } else {
-      if (this.phase === "measuring" && this.badSince === null) this.badSince = nowMs;
-      this.message = result.ready ? "Hold still to restart" : waitingMessage(result);
-    }
-
-    if (usable) this.settle(nowMs);
-    return this.state();
-  }
-
-  // True when either person's ape is far from the running median (they moved).
-  jumped(result) {
-    return result.people.some((p, i) => {
-      const side = i === 0 ? "left" : "right";
-      const m = median(this.samples.map((s) => s[side].ape));
-      return Math.abs(p.ape - m) > MAX_JUMP;
-    });
-  }
-
-  settle(nowMs) {
-    if (this.phase !== "measuring") return;
-    const elapsed = nowMs - this.startMs;
-    const enough = this.samples.length >= MIN_SAMPLES;
-    if (elapsed >= this.holdMs && enough) {
-      this.finish();
-    } else if (elapsed >= this.maxMs) {
-      if (enough) this.finish();
-      else this.reset();
-    }
-  }
-
-  finish() {
-    const summarize = (side) => ({
-      ape: median(this.samples.map((s) => s[side].ape)),
-      span: median(this.samples.map((s) => s[side].span)),
-      height: median(this.samples.map((s) => s[side].height)),
-    });
-    const left = summarize("left");
-    if (this.count === 1) {
-      this.final = { left, right: null, winner: "solo" };
-    } else {
-      const right = summarize("right");
-      const l = round2(left.ape);
-      const r = round2(right.ape);
-      const winner = l === r ? "tie" : l > r ? "left" : "right";
-      this.final = { left, right, winner };
-    }
-    this.phase = "done";
-    this.message = "Done";
-  }
-
-  state() {
-    let progress = 0;
-    if (this.phase === "done") progress = 1;
-    else if (this.phase === "measuring") progress = Math.min(1, (this.lastMs - this.startMs) / this.holdMs);
-    return { phase: this.phase, progress, capturing: this.phase === "measuring" && this.badSince === null, message: this.message, final: this.final };
-  }
-}
-
-function pick(p) {
-  return { ape: p.ape, span: p.span, height: p.height };
+// Capture exactly the frame that passed validation.
+export function capture(result) {
+  if (!result.ready) return {message: waitingMessage(result)};
+  const [left,right] = result.people;
+  const winner = !right ? "solo" : round2(left.ape) === round2(right.ape)
+    ? "tie" : left.ape > right.ape ? "left" : "right";
+  return {message: "Captured", final: {left, right: right ?? null, winner}};
 }

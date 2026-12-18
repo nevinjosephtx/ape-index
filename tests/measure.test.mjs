@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { measure, Tracker } from "../measure.js";
+import { measure, Session, capture } from "../measure.js";
 
 const W = 640;
 const H = 480;
@@ -53,13 +53,6 @@ function twoPeople(leftSpan = 286, rightSpan = 247) {
     tPose({ cx: 160, top: 100, height: 260, span: leftSpan }),
     tPose({ cx: 480, top: 100, height: 260, span: rightSpan }),
   ];
-}
-
-// Feed a fixed result at 10 fps for a given duration; returns the last state.
-function feed(tracker, result, fromMs, toMs) {
-  let state;
-  for (let t = fromMs; t <= toMs; t += 100) state = tracker.update(result, t);
-  return state;
 }
 
 test("two level T-poses: ape, sorting and ready", () => {
@@ -130,7 +123,7 @@ test("arms touching: person issue Step apart, not ready", () => {
   assert.deepEqual(r.issues, []);
   assert.equal(r.people[0].issues[0], "Step apart, you are touching");
   assert.equal(r.ready, false);
-  assert.equal(new Tracker().update(r, 0).message, "Person: Step apart, you are touching");
+  assert.equal(capture(r).message, "Person: Step apart, you are touching");
 });
 
 test("two people: labels are 1 on the left person and 2 on the right", () => {
@@ -181,87 +174,6 @@ test("performance: 640x480 with two people under 40 ms", () => {
   assert.ok(perRun < 40, `measure took ${perRun.toFixed(1)} ms`);
 });
 
-test("Tracker: 6 s of ready results at 10 fps finishes with the correct winner", () => {
-  const result = measure(scene(twoPeople()), W, H);
-  const tracker = new Tracker();
-  const early = feed(tracker, result, 0, 4900);
-  assert.equal(early.phase, "measuring");
-  assert.ok(early.progress > 0.9 && early.progress < 1);
-
-  const done = feed(tracker, result, 5000, 6000);
-  assert.equal(done.phase, "done");
-  assert.equal(done.progress, 1);
-  assert.equal(done.message, "Done");
-  assert.equal(done.final.winner, "left");
-  assert.ok(Math.abs(done.final.left.ape - 1.1) < 0.02);
-  assert.ok(Math.abs(done.final.right.ape - 0.95) < 0.02);
-
-  // Done stays done, even if people leave.
-  const after = tracker.update(measure(new Uint8Array(W * H), W, H), 7000);
-  assert.equal(after.phase, "done");
-  assert.equal(after.final.winner, "left");
-});
-
-test("Tracker: solo run of 6 s at 10 fps finishes with winner solo", () => {
-  const result = measure(scene([tPose({ cx: 320, top: 100, height: 260, span: 286 })]), W, H);
-  const tracker = new Tracker();
-  const done = feed(tracker, result, 0, 6000);
-  assert.equal(done.phase, "done");
-  assert.equal(done.final.winner, "solo");
-  assert.equal(done.final.right, null);
-  assert.ok(Math.abs(done.final.left.ape - 1.1) < 0.02);
-});
-
-test("Tracker: person count change while measuring resets after 600 ms", () => {
-  const two = measure(scene(twoPeople()), W, H);
-  const solo = measure(scene([tPose({ cx: 320, top: 100, height: 260, span: 286 })]), W, H);
-  const tracker = new Tracker();
-  feed(tracker, two, 0, 3000);
-  const during = feed(tracker, solo, 3100, 3500);
-  assert.equal(during.phase, "measuring"); // under 600 ms: not reset yet
-  const restarted = feed(tracker, solo, 3600, 4000);
-  assert.equal(restarted.phase, "measuring");
-  assert.ok(restarted.progress < 0.1, `progress ${restarted.progress} should restart from zero`);
-  const done = feed(tracker, solo, 4100, 8900);
-  assert.equal(done.phase, "done");
-  assert.equal(done.final.winner, "solo");
-});
-
-test("Tracker: a 1 s gap of not-ready resets to waiting", () => {
-  const ready = measure(scene(twoPeople()), W, H);
-  const notReady = measure(new Uint8Array(W * H), W, H);
-  const tracker = new Tracker();
-  feed(tracker, ready, 0, 3000);
-  const during = feed(tracker, notReady, 3100, 3500);
-  assert.equal(during.phase, "measuring"); // under 600 ms so far: not reset yet
-  const reset = feed(tracker, notReady, 3600, 4000);
-  assert.equal(reset.phase, "waiting");
-  assert.equal(reset.progress, 0);
-  assert.equal(reset.message, "No one in frame");
-});
-
-test("Tracker: a short glitch under 600 ms does not reset", () => {
-  const ready = measure(scene(twoPeople()), W, H);
-  const notReady = measure(new Uint8Array(W * H), W, H);
-  const tracker = new Tracker();
-  feed(tracker, ready, 0, 2000);
-  feed(tracker, notReady, 2100, 2400);
-  const s = feed(tracker, ready, 2500, 5500);
-  assert.equal(s.phase, "done");
-  assert.equal(s.final.winner, "left");
-});
-
-test("Tracker: identical apes give a tie", () => {
-  const result = measure(scene([
-    tPose({ cx: 160, top: 100, height: 260, span: 286 }),
-    tPose({ cx: 480, top: 100, height: 260, span: 286 }),
-  ]), W, H);
-  const tracker = new Tracker();
-  const s = feed(tracker, result, 0, 6000);
-  assert.equal(s.phase, "done");
-  assert.equal(s.final.winner, "tie");
-});
-
 test("Reject unequal reach, bent arms and unequal arm thickness", () => {
   for (const arms of [
     [[210, 152, 460, 192]],
@@ -274,23 +186,31 @@ test("Reject unequal reach, bent arms and unequal arm thickness", () => {
   }
 });
 
-test("A bad frame at the deadline cannot finalize a ratio", () => {
-  const tracker = new Tracker();
-  const good = measure(scene(twoPeople()), W, H);
-  feed(tracker, good, 0, 4900);
-  const invalid = tracker.update(measure(scene([]), W, H), 5000);
-  assert.equal(invalid.final, null);
-  assert.equal(invalid.capturing, false);
-  assert.equal(tracker.update(good, 5100).phase, "done");
+
+function pose(x) {
+  return Array.from({length:33}, (_,i) => ({
+    x: 1-x/W, y: (i >= 27 ? 352 : i >= 23 ? 235 : 171)/H, visibility: .99
+  }));
+}
+
+test("Solo locks before green and ignores a later second silhouette", () => {
+  const session = new Session();
+  session.select([pose(160)]);
+  const mask = scene(twoPeople());
+  const read = () => measure(mask,W,H,session.select([pose(480),pose(160)]),session.count);
+  assert.equal(capture(read()).final.winner,"solo");
+  assert.equal(read().labels[200*W+480],0);
+  session.reset();
+  assert.equal(capture(read()).final.winner,"left");
 });
 
-test("Tracker: reset() returns to waiting", () => {
-  const ready = measure(scene(twoPeople()), W, H);
-  const tracker = new Tracker();
-  feed(tracker, ready, 0, 6000);
-  tracker.reset();
-  const s = tracker.state();
-  assert.equal(s.phase, "waiting");
-  assert.equal(s.final, null);
-  assert.equal(s.progress, 0);
+test("No human or hidden foot blocks instant capture", () => {
+  const mask = scene(twoPeople());
+  const session = new Session();
+  assert.equal(measure(mask,W,H,[]).people.length,0);
+  const p = pose(160);
+  p[31].visibility = .1;
+  assert.equal(capture(measure(mask,W,H,session.select([p]),1)).final,undefined);
+  p[31].visibility = .99;
+  assert.equal(capture(measure(mask,W,H,session.select([p]),1)).final.winner,"solo");
 });
