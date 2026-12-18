@@ -1,0 +1,321 @@
+// Pure measurement logic for the Ape Index page. No DOM, no dependencies.
+// Works on a category mask (Uint8Array, row-major, nonzero = person pixel).
+
+export const COLORS = { blue: "#1f4fd1", green: "#1a9b4b", red: "#d43a3a", mauve: "#b784a7" };
+
+const MIN_BLOB_FRACTION = 0.015; // blobs smaller than this share of the frame are noise
+const THIRD_BLOB_FRACTION = 0.5; // a 3rd blob this big (vs the 2nd) means too many people
+const MAX_TILT_DEG = 20;
+const TILT_SEARCH_POINTS = 20000; // cap on pixels used while searching the tilt angle
+const EDGE_PX = 2;
+const APE_MIN = 0.85;
+const APE_MAX = 1.2;
+const TOUCHING_APE = 1.6; // a single blob this wide means the two people are touching
+
+const GLITCH_MS = 600; // not-ready streaks longer than this reset the measurement
+const MAX_JUMP = 0.08; // ape change from the running median that counts as "people moved"
+const MIN_SAMPLES = 15;
+
+export function measure(mask, w, h) {
+  const minArea = MIN_BLOB_FRACTION * w * h;
+  const blobs = findBlobs(mask, w, h)
+    .filter((b) => b.area >= minArea)
+    .sort((a, b) => b.area - a.area);
+
+  const top2 = blobs.slice(0, 2).sort((a, b) => a.cx - b.cx);
+  const people = top2.map((blob) => measurePerson(blob, w, h));
+
+  const issues = [];
+  if (blobs.length === 0) {
+    issues.push("No one in frame");
+  } else if (blobs.length === 1) {
+    issues.push(people[0].ape > TOUCHING_APE ? "Step apart, you are touching" : "Need two people");
+  }
+  if (blobs.length >= 3 && blobs[2].area > THIRD_BLOB_FRACTION * blobs[1].area) {
+    issues.push("Only two people in frame");
+  }
+
+  const tiltDeg = people.length ? people.reduce((sum, p) => sum + p.tiltDeg, 0) / people.length : 0;
+  const ready = people.length === 2 && issues.length === 0 && people.every((p) => p.issues.length === 0);
+
+  return { people, tiltDeg, issues, ready };
+}
+
+// 8-connected components via iterative flood fill.
+function findBlobs(mask, w, h) {
+  const n = w * h;
+  const seen = new Uint8Array(n);
+  const stack = new Int32Array(n);
+  const blobs = [];
+
+  for (let start = 0; start < n; start++) {
+    if (!mask[start] || seen[start]) continue;
+
+    const pixels = [];
+    let sumX = 0;
+    let sumY = 0;
+    let minX = w, maxX = -1, minY = h, maxY = -1;
+    let top = 0;
+    stack[top++] = start;
+    seen[start] = 1;
+
+    while (top > 0) {
+      const p = stack[--top];
+      const y = (p / w) | 0;
+      const x = p - y * w;
+      pixels.push(p);
+      sumX += x;
+      sumY += y;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+
+      for (let ny = Math.max(0, y - 1); ny <= Math.min(h - 1, y + 1); ny++) {
+        for (let nx = Math.max(0, x - 1); nx <= Math.min(w - 1, x + 1); nx++) {
+          const q = ny * w + nx;
+          if (mask[q] && !seen[q]) {
+            seen[q] = 1;
+            stack[top++] = q;
+          }
+        }
+      }
+    }
+
+    blobs.push({
+      pixels,
+      area: pixels.length,
+      cx: sumX / pixels.length,
+      cy: sumY / pixels.length,
+      minX, maxX, minY, maxY,
+    });
+  }
+  return blobs;
+}
+
+function rotation(deg) {
+  const rad = (deg * Math.PI) / 180;
+  return { c: Math.cos(rad), s: Math.sin(rad) };
+}
+
+// How "level" the silhouette looks when rotated by -deg about (cx, cy): the sum of squared
+// pixel counts per row. Horizontal arms pile pixels into a few rows only when level, so this
+// peaks at the true roll. (The tightest bounding box does NOT work: for a cross whose arms are
+// about as long as the body, the box is smallest near ±20°.)
+function rowSharpness(xs, ys, cx, cy, deg, rows, offset) {
+  const { c, s } = rotation(deg);
+  rows.fill(0);
+  for (let i = 0; i < xs.length; i++) {
+    const dx = xs[i] - cx;
+    const dy = ys[i] - cy;
+    rows[Math.round(dy * c - dx * s) + offset]++;
+  }
+  let score = 0;
+  for (let r = 0; r < rows.length; r++) score += rows[r] * rows[r];
+  return score;
+}
+
+// Camera roll for one person: the angle in [-20, 20] that makes the silhouette most level.
+function findTilt(blob, w, h) {
+  const { pixels, cx, cy } = blob;
+  const stride = Math.ceil(pixels.length / TILT_SEARCH_POINTS);
+  const xs = [];
+  const ys = [];
+  for (let i = 0; i < pixels.length; i += stride) {
+    const y = (pixels[i] / w) | 0;
+    xs.push(pixels[i] - y * w);
+    ys.push(y);
+  }
+  const offset = Math.ceil(Math.hypot(w, h)) + 1;
+  const rows = new Int32Array(2 * offset + 1);
+
+  let best = { deg: 0, score: -1 };
+  const consider = (deg) => {
+    const score = rowSharpness(xs, ys, cx, cy, deg, rows, offset);
+    if (score > best.score) best = { deg, score };
+  };
+
+  for (let deg = -MAX_TILT_DEG; deg <= MAX_TILT_DEG; deg++) consider(deg);
+  const coarse = best.deg;
+  for (let k = -4; k <= 4; k++) {
+    const deg = coarse + k * 0.25;
+    if (Math.abs(deg) <= MAX_TILT_DEG) consider(deg);
+  }
+  return best.deg;
+}
+
+// Extreme silhouette pixels in the frame rotated by -deg about (cx, cy).
+// v is the rotated coordinate; x, y are the original image pixel.
+function extremesAt(pixels, w, cx, cy, deg) {
+  const { c, s } = rotation(deg);
+  const left = { v: Infinity, x: 0, y: 0 };
+  const right = { v: -Infinity, x: 0, y: 0 };
+  const top = { v: Infinity, x: 0, y: 0 };
+  const bottom = { v: -Infinity, x: 0, y: 0 };
+  for (const p of pixels) {
+    const y = (p / w) | 0;
+    const x = p - y * w;
+    const dx = x - cx;
+    const dy = y - cy;
+    const xr = dx * c + dy * s;
+    const yr = dy * c - dx * s;
+    if (xr < left.v) Object.assign(left, { v: xr, x, y });
+    if (xr > right.v) Object.assign(right, { v: xr, x, y });
+    if (yr < top.v) Object.assign(top, { v: yr, x, y });
+    if (yr > bottom.v) Object.assign(bottom, { v: yr, x, y });
+  }
+  return { left, right, top, bottom };
+}
+
+function measurePerson(blob, w, h) {
+  const { cx, cy } = blob;
+  const tiltDeg = findTilt(blob, w, h);
+  const ext = extremesAt(blob.pixels, w, cx, cy, tiltDeg);
+
+  const span = ext.right.v - ext.left.v;
+  const height = Math.max(1, ext.bottom.v - ext.top.v);
+  const ape = span / height;
+
+  // Map the tilt-corrected extent rectangle back into image coordinates.
+  const { c, s } = rotation(tiltDeg);
+  const toImage = (xr, yr) => [cx + xr * c - yr * s, cy + xr * s + yr * c];
+  const box = [
+    toImage(ext.left.v, ext.top.v),
+    toImage(ext.right.v, ext.top.v),
+    toImage(ext.right.v, ext.bottom.v),
+    toImage(ext.left.v, ext.bottom.v),
+  ];
+
+  const issues = [];
+  if (blob.minY <= EDGE_PX) issues.push("Head is out of frame");
+  if (blob.maxY >= h - 1 - EDGE_PX) issues.push("Feet are out of frame");
+  if (blob.minX <= EDGE_PX) issues.push("Left hand is out of frame");
+  if (blob.maxX >= w - 1 - EDGE_PX) issues.push("Right hand is out of frame");
+  if (ape < APE_MIN || ape > APE_MAX) issues.push("Stretch arms straight out");
+
+  const pt = (e) => [e.x, e.y];
+  return {
+    span,
+    height,
+    ape,
+    tiltDeg: Math.max(-MAX_TILT_DEG, Math.min(MAX_TILT_DEG, tiltDeg)),
+    box,
+    extremes: { left: pt(ext.left), right: pt(ext.right), top: pt(ext.top), bottom: pt(ext.bottom) },
+    issues,
+  };
+}
+
+function median(values) {
+  const v = values.slice().sort((a, b) => a - b);
+  const mid = v.length >> 1;
+  return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
+}
+
+const round2 = (x) => Math.round(x * 100) / 100;
+
+function waitingMessage(result) {
+  if (result.issues.length) return result.issues[0];
+  for (let i = 0; i < result.people.length; i++) {
+    const p = result.people[i];
+    if (p.issues.length) return (i === 0 ? "Left person: " : "Right person: ") + p.issues[0];
+  }
+  return "Get in position";
+}
+
+// Stability tracker for the 5–10 s capture. Pure: time is passed in (ms).
+export class Tracker {
+  constructor({ holdMs = 5000, maxMs = 10000 } = {}) {
+    this.holdMs = holdMs;
+    this.maxMs = maxMs;
+    this.reset();
+  }
+
+  reset() {
+    this.phase = "waiting";
+    this.samples = [];
+    this.startMs = null;
+    this.badSince = null;
+    this.lastMs = 0;
+    this.message = "Get in position";
+    this.final = null;
+  }
+
+  update(result, nowMs) {
+    if (this.phase === "done") return this.state();
+    this.lastMs = nowMs;
+
+    // A not-ready streak that lasted too long means the people left: start over.
+    if (this.phase === "measuring" && this.badSince !== null && nowMs - this.badSince > GLITCH_MS) {
+      this.reset();
+    }
+
+    const usable = result.ready && (this.phase === "waiting" || !this.jumped(result));
+    if (usable) {
+      if (this.phase === "waiting") {
+        this.phase = "measuring";
+        this.startMs = nowMs;
+        this.samples = [];
+      }
+      this.badSince = null;
+      this.samples.push({
+        left: pick(result.people[0]),
+        right: pick(result.people[1]),
+      });
+      this.message = "Hold still, measuring";
+    } else {
+      if (this.phase === "measuring" && this.badSince === null) this.badSince = nowMs;
+      this.message = waitingMessage(result);
+    }
+
+    this.settle(nowMs);
+    return this.state();
+  }
+
+  // True when either person's ape is far from the running median (they moved).
+  jumped(result) {
+    return [0, 1].some((i) => {
+      const side = i === 0 ? "left" : "right";
+      const m = median(this.samples.map((s) => s[side].ape));
+      return Math.abs(result.people[i].ape - m) > MAX_JUMP;
+    });
+  }
+
+  settle(nowMs) {
+    if (this.phase !== "measuring") return;
+    const elapsed = nowMs - this.startMs;
+    const enough = this.samples.length >= MIN_SAMPLES;
+    if (elapsed >= this.holdMs && enough) {
+      this.finish();
+    } else if (elapsed >= this.maxMs) {
+      if (enough) this.finish();
+      else this.reset();
+    }
+  }
+
+  finish() {
+    const summarize = (side) => ({
+      ape: median(this.samples.map((s) => s[side].ape)),
+      span: median(this.samples.map((s) => s[side].span)),
+      height: median(this.samples.map((s) => s[side].height)),
+    });
+    const left = summarize("left");
+    const right = summarize("right");
+    const l = round2(left.ape);
+    const r = round2(right.ape);
+    const winner = l === r ? "tie" : l > r ? "left" : "right";
+    this.phase = "done";
+    this.final = { left, right, winner };
+    this.message = "Done";
+  }
+
+  state() {
+    let progress = 0;
+    if (this.phase === "done") progress = 1;
+    else if (this.phase === "measuring") progress = Math.min(1, (this.lastMs - this.startMs) / this.holdMs);
+    return { phase: this.phase, progress, message: this.message, final: this.final };
+  }
+}
+
+function pick(p) {
+  return { ape: p.ape, span: p.span, height: p.height };
+}

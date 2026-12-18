@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ape Index</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <h1>Ape Index</h1>
+    <p class="lead">Two people, arms straight out, whole body in frame.</p>
+
+    <div class="controls">
+      <select id="camera" aria-label="Camera" hidden></select>
+      <button id="start" type="button">Start camera</button>
+    </div>
+
+    <div id="stage">
+      <video id="video" playsinline muted autoplay></video>
+      <canvas id="overlay"></canvas>
+    </div>
+
+    <p id="status" role="status"></p>
+    <div id="progress" hidden><div id="fill"></div></div>
+
+    <section class="results" aria-live="polite">
+      <div class="col" id="col-left">
+        <div class="label">Left</div>
+        <div class="ape" id="ape-left">&mdash;</div>
+        <div class="detail" id="detail-left"></div>
+      </div>
+      <div class="col" id="col-right">
+        <div class="label">Right</div>
+        <div class="ape" id="ape-right">&mdash;</div>
+        <div class="detail" id="detail-right"></div>
+      </div>
+    </section>
+
+    <button id="again" type="button" hidden>Measure again</button>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
