@@ -1,5 +1,5 @@
 import { FilesetResolver, ImageSegmenter, PoseLandmarker } from "./vendor/tasks-vision/vision_bundle.mjs";
-import { measure, soloPose, pixelResult, COLORS } from "./measure.js?v=instant4";
+import { measure, soloPose, pixelResult, COLORS } from "./measure.js?v=clothing5";
 
 const MODEL_PATH = "./models/selfie_multiclass_256x256.tflite";
 const WASM_PATH = "./vendor/tasks-vision/wasm";

@@ -94,6 +94,20 @@ function pose(x) {
   }));
 }
 
+test("wide pants and covered ankles preserve measurements with visible feet", () => {
+  const mask = scene([tPose({cx:320,top:100,height:260,span:286})]);
+  const baseline = pixelResult(read(mask));
+  paint(mask, [[260,215,376,340]]);
+  const p = pose(320);
+  p[27].visibility = p[28].visibility = .15;
+  for (const i of [29,30,31,32]) p[i].x += (i%2 ? 15 : -15)/W;
+  const r = measure(mask,W,H,soloPose([p]));
+  assert.equal(r.ready,true,r.message);
+  assert.deepEqual(pixelResult(r),baseline);
+  p[30].visibility = .1;
+  assert.equal(measure(mask,W,H,soloPose([p])).ready,false);
+});
+
 test("foot visibility is required even when the silhouette looks valid", () => {
   const p = pose(160);
   const mask = scene(twoPeople());

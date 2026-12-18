@@ -20,11 +20,12 @@ function checkFeet(p, blob, w, h) {
   const height = blob.maxY - blob.minY;
   const margin = Math.max(4, h * .015);
   if (blob.maxY >= h - margin) return false;
-  for (const i of [27,28,29,30,31,32]) {
+  // Cuffs can hide ankles. Verify the heel and toe on each foot directly.
+  for (const i of [29,30,31,32]) {
     const k = p[i];
     if (!k || k.visibility < .65 || k.y*h >= h-margin ||
         k.x*w < margin || k.x*w >= w-margin ||
-        Math.abs(k.y*h - blob.maxY) > height * (i < 29 ? .12 : .075)) return false;
+        Math.abs(k.y*h - blob.maxY) > height * .075) return false;
     if (!blob.pixels.some(pixel => Math.abs(pixel%w-k.x*w) < height*.035 &&
         Math.abs(Math.floor(pixel/w)-k.y*h) < height*.035)) return false;
   }
@@ -177,7 +178,8 @@ function poseIssue(blob, w) {
   let sum = 0, count = 0;
   for (const pixel of blob.pixels) {
     const y = Math.floor(pixel / w) - blob.minY;
-    if (y >= height * .36 && y <= height * .53) {
+    // Estimate the midline above the waistband.
+    if (y >= height * .32 && y <= height * .40) {
       sum += pixel % w;
       count++;
     }
@@ -192,10 +194,13 @@ function poseIssue(blob, w) {
   const arms = [left, right].map((reach, side) => {
     const bins = Array.from({ length: 7 }, () => ({ y: 0, n: 0 }));
     for (const pixel of blob.pixels) {
+      // Wide trouser legs can share columns with the upper arms.
+      const y = Math.floor(pixel / w) - blob.minY;
+      if (y > height * .40) continue;
       const distance = (pixel % w - center) * (side ? 1 : -1);
       const bin = bins[Math.floor((distance / reach - .30) / .095)];
       if (!bin) continue;
-      bin.y += Math.floor(pixel / w) - blob.minY;
+      bin.y += y;
       bin.n++;
     }
     return bins;
