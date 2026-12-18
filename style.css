@@ -51,6 +51,7 @@ button {
 }
 
 select {
+  min-height: 44px;
   padding: 8px 10px;
   border: 1px solid #bbb;
   background: #fff;
@@ -58,6 +59,7 @@ select {
 }
 
 button {
+  min-height: 44px;
   padding: 8px 16px;
   border: 1px solid #1f4fd1;
   background: #1f4fd1;

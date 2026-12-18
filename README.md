@@ -13,6 +13,24 @@ Estimate a person's **ape index** (arm span ÷ height) from a single photo, usin
 
 A ratio above 1.0 means arm span is longer than height (a "positive" ape index), which is common among climbers and swimmers.
 
-## Status
+## Use it
 
-Planning only. No code yet.
+1. Open https://nevinjosephtx.github.io/ape-index/ and allow camera access.
+2. Two people stand side by side in a T-pose, arms straight out, with whole bodies in frame. MediaPipe runs in the browser with the selfie_multiclass model and cuts out each person. Camera tilt is corrected per person.
+3. Hold still for about 5 seconds. Green = bigger ape index, red = smaller.
+
+## Run locally
+
+From the repo folder:
+
+```
+python3 -m http.server
+```
+
+Then open http://localhost:8000. The camera only works on localhost or over https.
+
+## Tests
+
+```
+node --test tests/*.test.mjs
+```
